@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Adds an automatic tachometer sweep at engine start and a dynamic cold-oil warm-up redline.",
-            "zh-CN": "新增发动着车自动扫表与冷车机油动态暖机红线。",
-            "zh-Hans": "新增发动着车自动扫表与冷车机油动态暖机红线。",
+            "en": "Fixes missed tachometer sweeps at engine start and refreshes oil temperature every two seconds to keep the cold-oil redline active.",
+            "zh-CN": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。",
+            "zh-Hans": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",

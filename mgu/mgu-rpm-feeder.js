@@ -5,9 +5,12 @@ const interfaces = require('./someip-interfaces.json');
 
 const SAMPLE_MS = 34;
 const RECONNECT_MS = 2000;
+const GETTER_POLL_MS = 2000;
 const TELEMETRY_MAX_AGE_MS = 6000;
+const TEMPERATURE_MAX_AGE_MS = 60000;
 const SWEEP_MS = 2200;
 const SWEEP_COOLDOWN_MS = 10000;
+const IGNITION_WAIT_MS = 3000;
 const IDLE_FLOOR = 1200;
 const TARGET_REDLINE = 6900;
 const definitions = {
@@ -34,62 +37,91 @@ function warmupRedline(oil) {
     return 5800 + (oil - 75) * (TARGET_REDLINE - 5800) / 10;
 }
 
-function telemetry(log = console.log) {
+function telemetry(log = console.log, serialReady = () => false) {
     const values = {};
     const firstSamples = new Set(['rpm', 'speed', 'coolant', 'oil', 'throttle']);
     let offSince = null;
-    let offDuration = 0;
-    let firstRunningAt = null;
+    let armed = false;
+    let pendingBootSweep = false;
+    let pendingIgnitionAt = null;
     let lastSweep = -Infinity;
     let sweepState = null;
     let loggedRedline = null;
 
     function get(key, now, fallback) {
         const entry = values[key];
-        return entry && now - entry.now <= TELEMETRY_MAX_AGE_MS ? entry.value : fallback;
+        const maxAge = key === 'oil' || key === 'coolant' ? TEMPERATURE_MAX_AGE_MS : TELEMETRY_MAX_AGE_MS;
+        return entry && now - entry.now <= maxAge ? entry.value : fallback;
+    }
+
+    function diagnostic(message, now) {
+        log(`${message} | rpm=${get('rpm', now, null)} oil=${get('oil', now, null)} ` +
+            `speed=${get('speed', now, null)} serial=${serialReady() ? 'open' : 'closed'}`);
     }
 
     function startSweep(now) {
-        if (now - lastSweep < SWEEP_COOLDOWN_MS) return;
+        advanceSweep(now, get('rpm', now, null));
         lastSweep = now;
         sweepState = 'active';
-        log('start sweep: started');
+        diagnostic('start sweep: started', now);
     }
 
     function advanceSweep(now, rpm) {
         if (sweepState === null) return;
         if (now - lastSweep >= SWEEP_MS) {
-            if (sweepState === 'active') log('start sweep: completed');
+            if (sweepState === 'active') diagnostic('start sweep: completed', now);
             sweepState = null;
         } else if (sweepState === 'active' && rpm >= 3500) {
             sweepState = 'aborted';
-            log(`start sweep: aborted at ${rpm} RPM`);
+            diagnostic(`start sweep: aborted at ${rpm} RPM`, now);
         }
     }
 
-    function observeRpm(rpm, previous, now, first) {
-        if (previous === null) {
-            offSince = null;
-            offDuration = 0;
-            firstRunningAt = null;
-        }
+    function observeRpm(rpm, now, first) {
         if (rpm <= 300) {
-            if (offSince === null) {
-                offSince = first && rpm === 0 ? -Infinity : now;
-                offDuration = 0;
+            if (offSince === null) offSince = now;
+            if (pendingBootSweep) {
+                pendingBootSweep = false;
+                diagnostic('start sweep: skipped (engine stopped)', now);
             }
-        } else if (offSince !== null) {
-            offDuration = now - offSince;
-            offSince = null;
         }
-        if (rpm < 450) {
-            firstRunningAt = null;
-        } else {
-            if (first) firstRunningAt = now;
-            if (offDuration >= (lastSweep === -Infinity ? 1000 : 3000)) startSweep(now);
-            offDuration = 0;
+        if ((first && rpm === 0) ||
+            (offSince !== null && now - offSince >= (lastSweep === -Infinity ? 1000 : 3000))) {
+            armed = true;
         }
+        if (rpm > 300) offSince = null;
+        if (first && rpm >= 450) pendingBootSweep = true;
+        if (rpm >= 450 && armed) {
+            armed = false;
+            pendingIgnitionAt = null;
+            if (now - lastSweep < SWEEP_COOLDOWN_MS) diagnostic('start sweep: skipped (cooldown)', now);
+            else if (serialReady()) startSweep(now);
+            else pendingIgnitionAt = now;
+        }
+    }
+
+    function updateSweep(now, rpm) {
         advanceSweep(now, rpm);
+        if (pendingIgnitionAt !== null) {
+            if (rpm >= 3500 || now - pendingIgnitionAt > IGNITION_WAIT_MS) {
+                pendingIgnitionAt = null;
+                const reason = rpm >= 3500 ? 'RPM too high' : 'ignition wait expired';
+                diagnostic(`start sweep: skipped (${reason})`, now);
+            } else if (rpm !== null && serialReady()) {
+                pendingIgnitionAt = null;
+                startSweep(now);
+            }
+        }
+        if (pendingBootSweep) {
+            const speed = get('speed', now, null);
+            if (speed !== null && speed > 2) {
+                pendingBootSweep = false;
+                diagnostic('start sweep: skipped (vehicle moving)', now);
+            } else if (speed !== null && rpm >= 450 && rpm < 3500 && serialReady()) {
+                pendingBootSweep = false;
+                startSweep(now);
+            }
+        }
     }
 
     return {
@@ -101,35 +133,25 @@ function telemetry(log = console.log) {
                     (typeof qualifier === 'string' && /^SIGNALWERT_IST_GUELTIG(?:_|$)/.test(qualifier));
                 const value = raw / divisor + offset;
                 if (qualified && Number.isFinite(raw) && raw >= 0 && raw < invalid && value >= min && value <= max) {
-                    const previous = key === 'rpm' ? get(key, now, null) : null;
                     values[key] = { value, now };
                     const first = firstSamples.delete(key);
-                    if (first) log(`SOME/IP first ${key}=${value}`);
-                    if (key === 'rpm') observeRpm(value, previous, now, first);
+                    if (first) diagnostic(`SOME/IP first ${key}=${value}`, now);
+                    if (key === 'rpm') observeRpm(value, now, first);
                 } else {
                     delete values[key];
                 }
             }
-            if (firstRunningAt !== null) {
-                const rpm = get('rpm', now, null);
-                const speed = get('speed', now, null);
-                if (rpm === null || now - firstRunningAt > TELEMETRY_MAX_AGE_MS) {
-                    firstRunningAt = null;
-                } else if (speed !== null) {
-                    firstRunningAt = null;
-                    if (speed <= 2) startSweep(now);
-                    advanceSweep(now, rpm);
-                }
-            }
+            updateSweep(now, get('rpm', now, null));
         },
         line(now) {
             if (firstSamples.has('rpm')) return null;
-            const rpm = get('rpm', now, 0);
+            const realRpm = get('rpm', now, null);
+            const rpm = realRpm === null ? 0 : realRpm;
             const oil = get('oil', now, null);
             const redline = warmupRedline(oil);
             if (redline !== loggedRedline &&
                 (redline === null || loggedRedline === null || Math.abs(redline - loggedRedline) >= 500)) {
-                log(redline === null ? 'oil warm-up: real RPM' : `oil warm-up: redline ${redline.toFixed(0)} RPM`);
+                diagnostic(redline === null ? 'oil warm-up: real RPM' : `oil warm-up: redline ${redline.toFixed(0)} RPM`, now);
                 loggedRedline = redline;
             }
 
@@ -138,7 +160,7 @@ function telemetry(log = console.log) {
                 outputRpm = Math.min(7200, IDLE_FLOOR + (rpm - IDLE_FLOOR) *
                     (TARGET_REDLINE - IDLE_FLOOR) / (redline - IDLE_FLOOR));
             }
-            advanceSweep(now, rpm);
+            updateSweep(now, realRpm);
             const elapsed = now - lastSweep;
             if (sweepState === 'active') {
                 if (elapsed < 900) outputRpm = 1000 + (7000 - 1000) * elapsed / 900;
@@ -214,7 +236,7 @@ function serial(device, clock, io = fs, log = console.log) {
         });
     }
 
-    return { send, close };
+    return { send, close, ready: () => fd !== null && !closeWhenIdle };
 }
 
 function nativeTick(fn) {
@@ -223,35 +245,64 @@ function nativeTick(fn) {
 
 async function subscribe(binding, receive, log = console.log) {
     const proxies = [];
+    const poll = [];
+    let running = true;
     for (const config of interfaces) {
         const proxy = await nativeTick(() => binding.buildProxy(config, '1'));
         await nativeTick(() => proxy.init());
+        const getters = [];
         for (const name of Object.keys(config.fields)) {
             await nativeTick(() => proxy.subscribe({ name, onReceive: payload => receive(name, payload) }));
             log(`SOME/IP subscribed ${config.name}.${name}`);
+            if (config.fields[name].getter) {
+                const pull = () => nativeTick(() => {
+                    if (running) return proxy.getValue(name, 3000);
+                }).then(payload => {
+                    if (running) receive(name, payload);
+                }).catch(() => {});
+                getters.push(pull);
+                poll.push(pull);
+                pull();
+            }
+        }
+        if (getters.length) {
+            try {
+                await nativeTick(() => proxy.subscribeToAvailability(available => {
+                    if (available && running) getters.forEach(pull => pull());
+                }));
+            } catch (_) {
+                // Polling also works with bindings that cannot report provider availability.
+            }
         }
         proxies.push(proxy);
     }
-    return proxies;
+    const timer = setInterval(() => poll.forEach(pull => pull()), GETTER_POLL_MS);
+    return {
+        close() {
+            running = false;
+            clearInterval(timer);
+            return Promise.all(proxies.map(proxy => nativeTick(() => proxy.shutdown())));
+        }
+    };
 }
 
 async function main() {
     const clock = () => process.uptime() * 1000;
-    const data = telemetry();
     const device = process.env.RPM_BRIDGE_DEV || '/dev/ttyACM0';
     const port = serial(device, clock);
+    const data = telemetry(console.log, port.ready);
     const stop = new Promise(resolve => {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);
     });
-    const proxies = await subscribe(require('/usr/lib/someip.node'), (name, payload) =>
+    const subscriptions = await subscribe(require('/usr/lib/someip.node'), (name, payload) =>
         data.receive(name, payload, clock()));
     const timer = setInterval(() => port.send(data.line(clock())), SAMPLE_MS);
     console.log(`mgu-rpm-feeder ready, waiting for ${device}`);
 
     await stop;
     clearInterval(timer);
-    await Promise.all([port.close(), ...proxies.map(proxy => nativeTick(() => proxy.shutdown()))]);
+    await Promise.all([port.close(), subscriptions.close()]);
     process.stdout.write('mgu-rpm-feeder stopped\n', () => process.exit(0));
 }
 

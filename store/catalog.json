@@ -4,7 +4,7 @@
     {
       "id": "mgu-rpm-bridge",
       "kind": "tool",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "mguHmi": [
         "ID8"
       ],
@@ -29,16 +29,16 @@
         }
       },
       "releaseNotes": {
-        "en": "Adds an automatic tachometer sweep at engine start and a dynamic cold-oil warm-up redline.",
-        "zh-CN": "新增发动着车自动扫表与冷车机油动态暖机红线。",
-        "zh-Hans": "新增发动着车自动扫表与冷车机油动态暖机红线。"
+        "en": "Fixes missed tachometer sweeps at engine start and refreshes oil temperature every two seconds to keep the cold-oil redline active.",
+        "zh-CN": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。",
+        "zh-Hans": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。"
       },
       "artifact": {
-        "name": "mgu-rpm-bridge@0.1.1.tgz",
-        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.1/mgu-rpm-bridge-0.1.1.tgz",
-        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.1/mgu-rpm-bridge-0.1.1.tgz",
-        "size": 4598,
-        "sha256": "1e05b7aebc0a680f663a9e8a74cbdd062c8a05269c0458443a3a4720a509d34c"
+        "name": "mgu-rpm-bridge@0.1.2.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.2/mgu-rpm-bridge-0.1.2.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.2/mgu-rpm-bridge-0.1.2.tgz",
+        "size": 5229,
+        "sha256": "9d98fa1ce8a9477f1b2fff987c76341f614e2aaa2365910bb27ccfcadcfdde31"
       },
       "icon": "rpm-bridge.png",
       "iconSize": 1578,
