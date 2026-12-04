@@ -1,0 +1,17 @@
+[Unit]
+Description=MGU RPM bridge
+RequiresMountsFor=/var/opt
+Wants=vsomeipd.service
+After=vsomeipd.service
+
+[Service]
+User=root
+Group=root
+ExecStart=/var/opt/mgu-rpm-bridge/current/run-rpm-bridge.sh
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

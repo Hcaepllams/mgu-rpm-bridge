@@ -1,0 +1,43 @@
+{
+  "schema": 2,
+  "components": [
+    {
+      "id": "mgu-rpm-bridge",
+      "kind": "tool",
+      "version": "0.1.0",
+      "mguHmi": [
+        "ID8"
+      ],
+      "requires": {
+        "mgu-deploy": "0.8.37"
+      },
+      "uninstallable": true,
+      "title": "MGU RPM Bridge",
+      "description": "Streams live vehicle telemetry to a USB serial bridge.",
+      "texts": {
+        "en": {
+          "title": "MGU RPM Bridge",
+          "description": "Streams live vehicle telemetry to a USB serial bridge."
+        },
+        "zh-CN": {
+          "title": "MGU 转速桥接",
+          "description": "通过 USB 串口向桥接设备发送车辆实时遥测。"
+        },
+        "zh-Hans": {
+          "title": "MGU 转速桥接",
+          "description": "通过 USB 串口向桥接设备发送车辆实时遥测。"
+        }
+      },
+      "artifact": {
+        "name": "mgu-rpm-bridge@0.1.0.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.0/mgu-rpm-bridge-0.1.0.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.0/mgu-rpm-bridge-0.1.0.tgz",
+        "size": 3625,
+        "sha256": "e4cb16e4340dd7b45f6a2d3cea1fdb4ff1975cdebd605fcf72c6b94afc915d13"
+      },
+      "icon": "rpm-bridge.png",
+      "iconSize": 1578,
+      "iconSha256": "00e202e2a1b77c023f0309a6835a442525524e483d594886bc98c23a440fa494"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "mgu-rpm-bridge",
+  "kind": "tool",
+  "version": "0.1.0",
+  "title": "MGU RPM Bridge",
+  "description": "Streams live vehicle telemetry to a USB serial bridge.",
+  "mguHmi": ["ID8"],
+  "requires": {"mgu-deploy": "0.8.37"},
+  "uninstallable": true,
+  "files": [
+    {"path": "mgu-rpm-feeder.js", "from": "../mgu/mgu-rpm-feeder.js", "mode": "0644"},
+    {"path": "someip-interfaces.json", "from": "../mgu/someip-interfaces.json", "mode": "0644"},
+    {"path": "run-rpm-bridge.sh", "mode": "0755"}
+  ],
+  "units": [{"name": "mgu-rpm-bridge.service"}],
+  "enable": [{"unit": "mgu-rpm-bridge.service", "target": "multi-user.target"}],
+  "recmgr": ["mgu-rpm-bridge"],
+  "restart": ["mgu-rpm-bridge.service"]
+}
