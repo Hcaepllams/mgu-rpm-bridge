@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Fixes missed tachometer sweeps at engine start and refreshes oil temperature every two seconds to keep the cold-oil redline active.",
-            "zh-CN": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。",
-            "zh-Hans": "修复实车发动时扫表漏触发的问题，每两秒主动读取机油温度，使冷车动态红线持续生效。",
+            "en": "Serializes native SOME/IP calls to fix a deadlock that could freeze the RPM bridge at startup.",
+            "zh-CN": "串行执行 SOME/IP 原生调用，修复转速桥接服务在车机启动时可能卡死的问题。",
+            "zh-Hans": "串行执行 SOME/IP 原生调用，修复转速桥接服务在车机启动时可能卡死的问题。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",

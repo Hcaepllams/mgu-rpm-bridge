@@ -239,14 +239,34 @@ function serial(device, clock, io = fs, log = console.log) {
     return { send, close, ready: () => fd !== null && !closeWhenIdle };
 }
 
+let nativeChain = Promise.resolve();
 function nativeTick(fn) {
-    return new Promise(resolve => setImmediate(resolve)).then(fn);
+    const run = () => new Promise((resolve, reject) => setImmediate(() => {
+        try { Promise.resolve(fn()).then(resolve, reject); }
+        catch (err) { reject(err); }
+    }));
+    const next = nativeChain.then(run, run);
+    nativeChain = next.catch(() => {});
+    return next;
 }
 
 async function subscribe(binding, receive, log = console.log) {
     const proxies = [];
     const poll = [];
-    let running = true;
+    let running = false;
+    let polling = false;
+    let timer;
+
+    async function refresh(getters) {
+        if (!running || polling) return;
+        polling = true;
+        for (const pull of getters) {
+            if (!running) break;
+            await pull();
+        }
+        polling = false;
+    }
+
     for (const config of interfaces) {
         const proxy = await nativeTick(() => binding.buildProxy(config, '1'));
         await nativeTick(() => proxy.init());
@@ -262,13 +282,12 @@ async function subscribe(binding, receive, log = console.log) {
                 }).catch(() => {});
                 getters.push(pull);
                 poll.push(pull);
-                pull();
             }
         }
         if (getters.length) {
             try {
                 await nativeTick(() => proxy.subscribeToAvailability(available => {
-                    if (available && running) getters.forEach(pull => pull());
+                    if (available) return refresh(getters);
                 }));
             } catch (_) {
                 // Polling also works with bindings that cannot report provider availability.
@@ -276,8 +295,12 @@ async function subscribe(binding, receive, log = console.log) {
         }
         proxies.push(proxy);
     }
-    const timer = setInterval(() => poll.forEach(pull => pull()), GETTER_POLL_MS);
     return {
+        start() {
+            running = true;
+            timer = setInterval(() => refresh(poll), GETTER_POLL_MS);
+            return refresh(poll);
+        },
         close() {
             running = false;
             clearInterval(timer);
@@ -298,6 +321,7 @@ async function main() {
     const subscriptions = await subscribe(require('/usr/lib/someip.node'), (name, payload) =>
         data.receive(name, payload, clock()));
     const timer = setInterval(() => port.send(data.line(clock())), SAMPLE_MS);
+    subscriptions.start();
     console.log(`mgu-rpm-feeder ready, waiting for ${device}`);
 
     await stop;

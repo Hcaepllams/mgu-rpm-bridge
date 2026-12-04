@@ -370,36 +370,74 @@ async function testSubscriptions() {
     const reads = [];
     const events = [];
     const availability = {};
+    const receivers = {};
     const shutdown = [];
     const getterIds = { statusEngineSpeed2: 25, statusEngineTemperature: 27, statusCarSpeed2: 8 };
     const getterNames = Object.keys(getterIds);
+    const flush = () => new Promise(setImmediate);
+    const readSetupCounts = [];
+    let setupCount = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
     let fail = false;
+    let readStarted;
+    let finishRead;
+    let now = 0;
+    const live = telemetry(() => {}, () => true);
+
+    function holdNextRead() {
+        return new Promise(resolve => { readStarted = resolve; });
+    }
+
+    function native(fn) {
+        return async (...args) => {
+            maxInFlight = Math.max(maxInFlight, ++inFlight);
+            try {
+                await flush();
+                return await fn(...args);
+            } finally {
+                --inFlight;
+            }
+        };
+    }
+
     const binding = {
-        buildProxy(config, instance) {
+        buildProxy: native((config, instance) => {
             assert.strictEqual(instance, '1');
-            return Promise.resolve({
-                init() { return Promise.resolve(); },
-                subscribe({ name, onReceive }) {
+            ++setupCount;
+            return {
+                init: native(() => { ++setupCount; }),
+                subscribe: native(({ name, onReceive }) => {
                     const field = config.fields[name];
                     assert.strictEqual(field.getter && field.getter.id, getterIds[name]);
                     assert(field.event.groups.length);
+                    receivers[name] = onReceive;
                     onReceive(field.event.id);
-                    return Promise.resolve();
-                },
-                getValue(name, timeout) {
+                    ++setupCount;
+                }),
+                getValue: native((name, timeout) => {
                     assert.strictEqual(timeout, 3000);
-                    assert(calls.some(([field, id]) => field === name && id === config.fields[name].event.id));
+                    readSetupCounts.push(setupCount);
                     reads.push(name);
-                    if (fail) return Promise.reject(new Error('provider lost'));
-                    return Promise.resolve(config.fields[name].getter.id);
-                },
-                subscribeToAvailability(callback) {
+                    if (readStarted) {
+                        return new Promise((resolve, reject) => {
+                            finishRead = () => reject(new Error('provider timed out'));
+                            readStarted();
+                            readStarted = null;
+                        });
+                    }
+                    if (fail) throw new Error('provider lost');
+                    return config.fields[name].getter.id;
+                }),
+                subscribeToAvailability: native(callback => {
+                    ++setupCount;
                     if (config.name === 'Vehicle2') throw new Error('availability unsupported');
                     availability[config.name] = callback;
-                },
-                shutdown() { shutdown.push(config.name); }
-            });
-        }
+                    callback(true);
+                }),
+                shutdown: native(() => { shutdown.push(config.name); })
+            };
+        })
     };
     const setInterval = global.setInterval;
     const clearInterval = global.clearInterval;
@@ -413,33 +451,68 @@ async function testSubscriptions() {
     };
     global.clearInterval = id => { cancelled = id; };
     try {
-        const subscriptions = await subscribe(binding, (name, id) => calls.push([name, id]), event => events.push(event));
-        const flush = () => new Promise(setImmediate);
+        const subscriptions = await subscribe(binding, (name, payload) => {
+            if (typeof payload === 'number') calls.push([name, payload]);
+            else live.receive(name, payload, now);
+        }, event => events.push(event));
+        assert.strictEqual(maxInFlight, 1, 'overlapping native calls during setup');
+        assert.deepStrictEqual(reads, [], 'getValue before startup completed');
+        await subscriptions.start();
         assert.deepStrictEqual(reads, getterNames);
         assert.deepStrictEqual(calls.filter(([, id]) => id < 32768), getterNames.map(name => [name, getterIds[name]]));
         assert.strictEqual(availability.AcceleratorPedal, undefined);
         availability.CDS(false);
         await flush();
         assert.deepStrictEqual(reads, getterNames);
-        availability.CDS(true);
-        await flush();
+        await Promise.all([availability.CDS(true), availability.CDS(true)]);
         assert.deepStrictEqual(reads.splice(0), getterNames.concat(getterNames.slice(0, 2)));
 
-        runPoll();
-        await flush();
+        await runPoll();
         assert.deepStrictEqual(reads.splice(0), getterNames);
         const received = calls.length;
         fail = true;
-        runPoll();
-        await flush();
+        await runPoll();
         assert.deepStrictEqual(reads.splice(0), getterNames);
         assert.strictEqual(calls.length, received);
-        await subscriptions.close();
+        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
+        assert.strictEqual(live.line(now), 'T 0 0 0 90 0 90 0 0\n');
+
+        const started = holdNextRead();
+        const polling = runPoll();
+        await started;
+        assert.deepStrictEqual(reads, getterNames.slice(0, 1));
+        runPoll();
+        availability.CDS(true);
+        runPoll();
+        now = 100;
+        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 3400 });
+        assert.strictEqual(live.line(now), 'T 1000 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(1000), 'T 7000 0 0 90 0 90 0 0\n');
+        now = 2300;
+        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 4400 });
+        assert.strictEqual(live.line(now), 'T 1100 0 0 90 0 90 0 0\n');
+        assert.deepStrictEqual(reads, getterNames.slice(0, 1), 'polls accumulated behind a pending getter');
+        finishRead();
+        await polling;
+        assert.deepStrictEqual(reads.splice(0), getterNames);
+
+        const lastReadStarted = holdNextRead();
+        const lastPoll = runPoll();
+        await lastReadStarted;
+        const closing = subscriptions.close();
+        await flush();
+        assert.deepStrictEqual(shutdown, []);
+        finishRead();
+        await Promise.all([lastPoll, closing]);
         assert.strictEqual(cancelled, timer);
         assert.deepStrictEqual(shutdown, ['CDS', 'Vehicle2', 'AcceleratorPedal']);
         availability.CDS(true);
         await flush();
-        assert.deepStrictEqual(reads, []);
+        assert.deepStrictEqual(reads, getterNames.slice(0, 1));
+        assert.strictEqual(setupCount, 12);
+        assert(readSetupCounts.every(count => count === setupCount), 'getValue before all setup calls finished');
+        assert.strictEqual(inFlight, 0);
+        assert.strictEqual(maxInFlight, 1);
     } finally {
         global.setInterval = setInterval;
         global.clearInterval = clearInterval;
@@ -452,7 +525,7 @@ async function testSubscriptions() {
         'SOME/IP subscribed CDS.statusEngineSpeed2', 'SOME/IP subscribed CDS.statusEngineTemperature',
         'SOME/IP subscribed Vehicle2.statusCarSpeed2', 'SOME/IP subscribed AcceleratorPedal.AngleAcceleratorPedal'
     ]);
-    console.log('feeder: four event subscriptions, three immediate/availability/polled getters and timer cleanup passed');
+    console.log(`feeder: maxInFlight === ${maxInFlight}, all subscriptions precede getters, pending/rejected getters preserve live RPM and sweep`);
 }
 
 function testShutdown() {
@@ -462,18 +535,42 @@ function testShutdown() {
     const entry = require.resolve('./mgu-rpm-feeder');
     const bootstrap = `
 const Module = require('module');
+const assert = require('assert');
+const fs = require('fs');
 const load = Module._load;
+const device = process.argv[2];
+let finishGetter;
+let serialTimerReady = false;
+const hostSetInterval = global.setInterval;
+global.setInterval = (fn, ms) => {
+    const timer = hostSetInterval(fn, ms);
+    if (ms === 34) serialTimerReady = true;
+    return timer;
+};
+process.once('SIGTERM', () => finishGetter({}));
+setTimeout(() => process.exit(2), 5000).unref();
+const serialCheck = setInterval(() => {
+    if (fs.statSync(device).size === 0) return;
+    clearInterval(serialCheck);
+    console.log('serial sample written');
+}, 10);
 Module._load = function (id) {
     if (id !== '/usr/lib/someip.node') return load.apply(this, arguments);
     return { buildProxy: config => ({
         init() {},
-        subscribe() {},
-        getValue() { return Promise.resolve({}); },
+        subscribe({ name, onReceive }) {
+            if (name === 'statusEngineSpeed2') onReceive({ actualValueRPMEngineCrankshaft: 3400 });
+        },
+        getValue() {
+            assert(serialTimerReady, 'serial interval must be ready before getValue');
+            console.log('SOME/IP getter pending');
+            return new Promise(resolve => { finishGetter = resolve; });
+        },
         subscribeToAvailability() {},
         shutdown() { console.log('SOME/IP shutdown ' + config.name); }
     }) };
 };
-process.env.RPM_BRIDGE_DEV = process.argv[2];
+process.env.RPM_BRIDGE_DEV = device;
 Module.runMain();
 `;
     return new Promise((resolve, reject) => {
@@ -485,27 +582,32 @@ Module.runMain();
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', chunk => {
             output += chunk;
-            if (!signalled && output.includes('serial opened ')) {
+            if (!signalled && output.includes('serial sample written')) {
                 signalled = true;
                 child.kill('SIGTERM');
             }
         });
         child.on('error', reject);
         child.on('close', (code, signal) => {
+            const bytes = fs.readFileSync(device, 'ascii');
             fs.unlinkSync(device);
             fs.rmdirSync(dir);
-            resolve({ code, signal, output });
+            resolve({ code, signal, output, bytes });
         });
-    }).then(({ code, signal, output }) => {
+    }).then(({ code, signal, output, bytes }) => {
         assert.strictEqual(signal, null, output);
         assert.strictEqual(code, 0, output);
+        assert(output.includes('SOME/IP getter pending'), output);
+        assert(bytes.startsWith('T 850 '), bytes);
         assert.strictEqual(output.match(/^SOME\/IP shutdown /gm).length, 3, output);
         assert(output.endsWith('mgu-rpm-feeder stopped\n'), output);
-        console.log('feeder: SIGTERM shut down all three proxies and exited cleanly');
+        console.log('feeder: serial wrote live RPM with a pending initial getter, then SIGTERM shut down all three proxies');
     });
 }
 
-testSerial().then(testSubscriptions).then(testShutdown).catch(err => {
+const deadline = setTimeout(() => { throw new Error('async feeder tests timed out'); }, 6000);
+testSerial().then(testSubscriptions).then(testShutdown).then(() => clearTimeout(deadline), err => {
+    clearTimeout(deadline);
     console.error(err.stack);
     process.exitCode = 1;
 });
