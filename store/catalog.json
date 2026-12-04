@@ -4,7 +4,7 @@
     {
       "id": "mgu-rpm-bridge",
       "kind": "tool",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "mguHmi": [
         "ID8"
       ],
@@ -28,12 +28,17 @@
           "description": "通过 USB 串口向桥接设备发送车辆实时遥测。"
         }
       },
+      "releaseNotes": {
+        "en": "Adds an automatic tachometer sweep at engine start and a dynamic cold-oil warm-up redline.",
+        "zh-CN": "新增发动着车自动扫表与冷车机油动态暖机红线。",
+        "zh-Hans": "新增发动着车自动扫表与冷车机油动态暖机红线。"
+      },
       "artifact": {
-        "name": "mgu-rpm-bridge@0.1.0.tgz",
-        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.0/mgu-rpm-bridge-0.1.0.tgz",
-        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.0/mgu-rpm-bridge-0.1.0.tgz",
-        "size": 3625,
-        "sha256": "e4cb16e4340dd7b45f6a2d3cea1fdb4ff1975cdebd605fcf72c6b94afc915d13"
+        "name": "mgu-rpm-bridge@0.1.1.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.1/mgu-rpm-bridge-0.1.1.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.1/mgu-rpm-bridge-0.1.1.tgz",
+        "size": 4598,
+        "sha256": "1e05b7aebc0a680f663a9e8a74cbdd062c8a05269c0458443a3a4720a509d34c"
       },
       "icon": "rpm-bridge.png",
       "iconSize": 1578,

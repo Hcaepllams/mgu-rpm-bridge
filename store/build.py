@@ -64,6 +64,11 @@ def build(out):
             "zh-CN": zh,
             "zh-Hans": zh,
         },
+        releaseNotes={
+            "en": "Adds an automatic tachometer sweep at engine start and a dynamic cold-oil warm-up redline.",
+            "zh-CN": "新增发动着车自动扫表与冷车机油动态暖机红线。",
+            "zh-Hans": "新增发动着车自动扫表与冷车机油动态暖机红线。",
+        },
         artifact={
             "name": f"{component_id}@{version}.tgz",
             "url": url,

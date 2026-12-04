@@ -5,6 +5,11 @@ const interfaces = require('./someip-interfaces.json');
 
 const SAMPLE_MS = 34;
 const RECONNECT_MS = 2000;
+const TELEMETRY_MAX_AGE_MS = 6000;
+const SWEEP_MS = 2200;
+const SWEEP_COOLDOWN_MS = 10000;
+const IDLE_FLOOR = 1200;
+const TARGET_REDLINE = 6900;
 const definitions = {
     statusEngineSpeed2: [
         ['rpm', 'actualValueRPMEngineCrankshaft', 4, 0, 65535, 0, 10000]
@@ -21,9 +26,71 @@ const definitions = {
     ]
 };
 
+function warmupRedline(oil) {
+    if (oil === null || oil >= 85) return null;
+    if (oil <= 40) return 3800;
+    if (oil <= 60) return 3800 + (oil - 40) * (4800 - 3800) / 20;
+    if (oil <= 75) return 4800 + (oil - 60) * (5800 - 4800) / 15;
+    return 5800 + (oil - 75) * (TARGET_REDLINE - 5800) / 10;
+}
+
 function telemetry(log = console.log) {
     const values = {};
     const firstSamples = new Set(['rpm', 'speed', 'coolant', 'oil', 'throttle']);
+    let offSince = null;
+    let offDuration = 0;
+    let firstRunningAt = null;
+    let lastSweep = -Infinity;
+    let sweepState = null;
+    let loggedRedline = null;
+
+    function get(key, now, fallback) {
+        const entry = values[key];
+        return entry && now - entry.now <= TELEMETRY_MAX_AGE_MS ? entry.value : fallback;
+    }
+
+    function startSweep(now) {
+        if (now - lastSweep < SWEEP_COOLDOWN_MS) return;
+        lastSweep = now;
+        sweepState = 'active';
+        log('start sweep: started');
+    }
+
+    function advanceSweep(now, rpm) {
+        if (sweepState === null) return;
+        if (now - lastSweep >= SWEEP_MS) {
+            if (sweepState === 'active') log('start sweep: completed');
+            sweepState = null;
+        } else if (sweepState === 'active' && rpm >= 3500) {
+            sweepState = 'aborted';
+            log(`start sweep: aborted at ${rpm} RPM`);
+        }
+    }
+
+    function observeRpm(rpm, previous, now, first) {
+        if (previous === null) {
+            offSince = null;
+            offDuration = 0;
+            firstRunningAt = null;
+        }
+        if (rpm <= 300) {
+            if (offSince === null) {
+                offSince = first && rpm === 0 ? -Infinity : now;
+                offDuration = 0;
+            }
+        } else if (offSince !== null) {
+            offDuration = now - offSince;
+            offSince = null;
+        }
+        if (rpm < 450) {
+            firstRunningAt = null;
+        } else {
+            if (first) firstRunningAt = now;
+            if (offDuration >= (lastSweep === -Infinity ? 1000 : 3000)) startSweep(now);
+            offDuration = 0;
+        }
+        advanceSweep(now, rpm);
+    }
 
     return {
         receive(name, payload, now) {
@@ -34,20 +101,54 @@ function telemetry(log = console.log) {
                     (typeof qualifier === 'string' && /^SIGNALWERT_IST_GUELTIG(?:_|$)/.test(qualifier));
                 const value = raw / divisor + offset;
                 if (qualified && Number.isFinite(raw) && raw >= 0 && raw < invalid && value >= min && value <= max) {
+                    const previous = key === 'rpm' ? get(key, now, null) : null;
                     values[key] = { value, now };
-                    if (firstSamples.delete(key)) log(`SOME/IP first ${key}=${value}`);
+                    const first = firstSamples.delete(key);
+                    if (first) log(`SOME/IP first ${key}=${value}`);
+                    if (key === 'rpm') observeRpm(value, previous, now, first);
                 } else {
                     delete values[key];
+                }
+            }
+            if (firstRunningAt !== null) {
+                const rpm = get('rpm', now, null);
+                const speed = get('speed', now, null);
+                if (rpm === null || now - firstRunningAt > TELEMETRY_MAX_AGE_MS) {
+                    firstRunningAt = null;
+                } else if (speed !== null) {
+                    firstRunningAt = null;
+                    if (speed <= 2) startSweep(now);
+                    advanceSweep(now, rpm);
                 }
             }
         },
         line(now) {
             if (firstSamples.has('rpm')) return null;
-            const get = (key, fallback) => {
-                const entry = values[key];
-                return entry && now - entry.now <= 6000 ? entry.value : fallback;
-            };
-            return `T ${get('rpm', 0)} ${get('speed', 0)} 0 ${get('coolant', 90)} 0 ${get('oil', 90)} ${get('throttle', 0)} 0\n`;
+            const rpm = get('rpm', now, 0);
+            const oil = get('oil', now, null);
+            const redline = warmupRedline(oil);
+            if (redline !== loggedRedline &&
+                (redline === null || loggedRedline === null || Math.abs(redline - loggedRedline) >= 500)) {
+                log(redline === null ? 'oil warm-up: real RPM' : `oil warm-up: redline ${redline.toFixed(0)} RPM`);
+                loggedRedline = redline;
+            }
+
+            let outputRpm = rpm;
+            if (redline !== null && rpm > IDLE_FLOOR) {
+                outputRpm = Math.min(7200, IDLE_FLOOR + (rpm - IDLE_FLOOR) *
+                    (TARGET_REDLINE - IDLE_FLOOR) / (redline - IDLE_FLOOR));
+            }
+            advanceSweep(now, rpm);
+            const elapsed = now - lastSweep;
+            if (sweepState === 'active') {
+                if (elapsed < 900) outputRpm = 1000 + (7000 - 1000) * elapsed / 900;
+                else if (elapsed < 1200) outputRpm = 7000;
+                else outputRpm = 7000 + (outputRpm - 7000) * (elapsed - 1200) / (SWEEP_MS - 1200);
+            } else if (sweepState === 'aborted' && rpm >= 3500) {
+                // Show the driver's actual high RPM for the rest of the interrupted sweep window.
+                outputRpm = rpm;
+            }
+            return `T ${outputRpm} ${get('speed', now, 0)} 0 ${get('coolant', now, 90)} 0 ${oil === null ? 90 : oil} ${get('throttle', now, 0)} 0\n`;
         }
     };
 }

@@ -40,6 +40,164 @@ assert.deepStrictEqual(samples, [
 ]);
 console.log('feeder: exact SOME/IP scaling, qualifier, unavailable and stale samples passed');
 
+function testTelemetry() {
+    const messages = [];
+    const t = telemetry(message => messages.push(message));
+    return {
+        rpm: (value, now) => t.receive('statusEngineSpeed2', { actualValueRPMEngineCrankshaft: value * 4 }, now),
+        speed: (value, now) => t.receive('statusCarSpeed2', { speedVehicleCentreOfGravity: value * 64 }, now),
+        oil: (value, now) => t.receive('statusEngineTemperature', { temperatureEngineOilDrive: value + 48 }, now),
+        output: (now, field = 1) => Number(t.line(now).split(' ')[field]),
+        logs: prefix => messages.filter(message => message.startsWith(prefix))
+    };
+}
+
+function testSweep() {
+    const ignition = testTelemetry();
+    ignition.rpm(0, 0);
+    assert.strictEqual(ignition.output(0), 0);
+    ignition.rpm(850, 100);
+    for (const [elapsed, expected] of [[0, 1000], [450, 4000], [900, 7000], [1100, 7000],
+        [1200, 7000], [1700, 3925], [2200, 850], [2300, 850]]) {
+        assert.strictEqual(ignition.output(100 + elapsed), expected, `${elapsed} ms`);
+    }
+    assert.deepStrictEqual(ignition.logs('start sweep:'), ['start sweep: started', 'start sweep: completed']);
+
+    const stationary = testTelemetry();
+    stationary.speed(0, 0);
+    stationary.rpm(900, 0);
+    assert.strictEqual(stationary.output(0), 1000);
+    stationary.rpm(900, 2200);
+    assert.strictEqual(stationary.output(2200), 900);
+    stationary.rpm(900, 11000);
+    assert.strictEqual(stationary.output(11000), 900);
+    assert.deepStrictEqual(stationary.logs('start sweep:'), ['start sweep: started', 'start sweep: completed']);
+
+    const onSpeedBoundary = testTelemetry();
+    onSpeedBoundary.rpm(450, 0);
+    assert.strictEqual(onSpeedBoundary.output(0), 450);
+    onSpeedBoundary.speed(2, 5);
+    assert.strictEqual(onSpeedBoundary.output(5), 1000);
+
+    const moving = testTelemetry();
+    moving.rpm(2500, 0);
+    assert.strictEqual(moving.output(0), 2500);
+    moving.speed(40, 5);
+    assert.strictEqual(moving.output(5), 2500);
+    moving.speed(0, 10);
+    moving.rpm(900, 10);
+    assert.strictEqual(moving.output(10), 900);
+    assert.deepStrictEqual(moving.logs('start sweep:'), []);
+
+    const lateSpeed = testTelemetry();
+    lateSpeed.rpm(900, 0);
+    lateSpeed.rpm(900, 6000);
+    lateSpeed.speed(0, 6001);
+    assert.strictEqual(lateSpeed.output(6001), 900);
+
+    const hardThrottle = testTelemetry();
+    hardThrottle.rpm(0, 0);
+    hardThrottle.oil(20, 0);
+    hardThrottle.rpm(850, 100);
+    assert.strictEqual(hardThrottle.output(550), 4000);
+    hardThrottle.rpm(3600, 551);
+    assert.strictEqual(hardThrottle.output(551), 3600);
+    hardThrottle.rpm(2500, 552);
+    assert.strictEqual(hardThrottle.output(552), 4050);
+    assert.strictEqual(hardThrottle.output(2300), 4050);
+    assert.deepStrictEqual(hardThrottle.logs('start sweep:'), ['start sweep: started', 'start sweep: aborted at 3600 RPM']);
+
+    const changingRpm = testTelemetry();
+    changingRpm.rpm(0, 0);
+    changingRpm.oil(20, 0);
+    changingRpm.rpm(850, 100);
+    changingRpm.rpm(2500, 1799);
+    assert.strictEqual(changingRpm.output(1800), 5525);
+    changingRpm.rpm(850, 2299);
+    assert.strictEqual(changingRpm.output(2300), 850);
+
+    const cooldown = testTelemetry();
+    cooldown.rpm(0, 0);
+    cooldown.rpm(850, 100);
+    assert.strictEqual(cooldown.output(100), 1000);
+    cooldown.rpm(0, 7000);
+    cooldown.rpm(850, 10000);
+    assert.strictEqual(cooldown.output(10000), 850, 'cooldown below 10000 ms');
+    cooldown.rpm(0, 10100);
+    cooldown.rpm(850, 13099);
+    assert.strictEqual(cooldown.output(13099), 850, 'off below 3000 ms');
+    cooldown.rpm(300, 13100);
+    cooldown.rpm(350, 16100);
+    cooldown.rpm(850, 16101);
+    assert.strictEqual(cooldown.output(16101), 1000);
+
+    const firstOff = testTelemetry();
+    firstOff.rpm(300, 0);
+    firstOff.rpm(850, 999);
+    assert.strictEqual(firstOff.output(999), 850);
+    firstOff.rpm(300, 1000);
+    firstOff.rpm(850, 2000);
+    assert.strictEqual(firstOff.output(2000), 1000);
+    console.log('feeder: start sweep timing, live descent, rolling restart, hard throttle and rearm passed');
+}
+
+function testWarmup() {
+    const warmup = testTelemetry();
+    warmup.speed(40, 0);
+    for (const [oil, redline] of [[20, 3800], [40, 3800], [50, 4300], [60, 4800], [66, 5200],
+        [75, 5800], [80, 6350], [85, 6900], [100, 6900]]) {
+        warmup.oil(oil, 0);
+        warmup.rpm(redline, 0);
+        assert.strictEqual(warmup.output(0), 6900, `${oil} C`);
+        assert.strictEqual(warmup.output(0, 6), oil, 'serial oil is the measured temperature');
+        warmup.rpm(3750, 0);
+        assert.strictEqual(warmup.output(0), oil >= 85 ? 3750 : 1200 + 2550 * 5700 / (redline - 1200));
+    }
+
+    const coldIdle = testTelemetry();
+    coldIdle.speed(40, 0);
+    coldIdle.oil(20, 0);
+    for (const rpm of [850, 1199.75, 1200]) {
+        coldIdle.rpm(rpm, 0);
+        assert.strictEqual(coldIdle.output(0), rpm);
+    }
+    coldIdle.rpm(5000, 0);
+    assert.strictEqual(coldIdle.output(0), 7200);
+
+    const oilAge = testTelemetry();
+    oilAge.speed(40, 0);
+    oilAge.rpm(2500, 0);
+    assert.strictEqual(oilAge.output(0), 2500);
+    oilAge.oil(20, 0);
+    oilAge.rpm(2500, 6000);
+    assert.strictEqual(oilAge.output(6000), 4050);
+    assert.strictEqual(oilAge.output(6001), 2500);
+    oilAge.oil(20, 6002);
+    assert.strictEqual(oilAge.output(6002), 4050);
+    oilAge.oil(207, 6003);
+    assert.strictEqual(oilAge.output(6003), 2500);
+    assert.deepStrictEqual(oilAge.logs('oil warm-up:'), [
+        'oil warm-up: redline 3800 RPM', 'oil warm-up: real RPM',
+        'oil warm-up: redline 3800 RPM', 'oil warm-up: real RPM'
+    ]);
+
+    const logs = testTelemetry();
+    logs.speed(40, 0);
+    logs.rpm(2500, 0);
+    for (const oil of [40, 47, 49, 50, 50, 59, 60, 85, 100]) {
+        logs.oil(oil, 0);
+        logs.output(0);
+    }
+    assert.deepStrictEqual(logs.logs('oil warm-up:'), [
+        'oil warm-up: redline 3800 RPM', 'oil warm-up: redline 4300 RPM',
+        'oil warm-up: redline 4800 RPM', 'oil warm-up: real RPM'
+    ]);
+    console.log('feeder: warm-up curve, idle, RPM cap, real oil, stale/invalid samples and logs passed');
+}
+
+testSweep();
+testWarmup();
+
 async function testSerial() {
     let now = 0;
     let opens = 0;
