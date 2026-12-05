@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Serializes native SOME/IP calls to fix a deadlock that could freeze the RPM bridge at startup.",
-            "zh-CN": "串行执行 SOME/IP 原生调用，修复转速桥接服务在车机启动时可能卡死的问题。",
-            "zh-Hans": "串行执行 SOME/IP 原生调用，修复转速桥接服务在车机启动时可能卡死的问题。",
+            "en": "Detects engine shutdown when RPM is invalid or stops arriving, delays the startup sweep by 1.2 seconds after ignition, and keeps native SOME/IP calls strictly serialized.",
+            "zh-CN": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。",
+            "zh-Hans": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",

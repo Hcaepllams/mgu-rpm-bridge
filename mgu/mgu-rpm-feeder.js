@@ -9,8 +9,11 @@ const GETTER_POLL_MS = 2000;
 const TELEMETRY_MAX_AGE_MS = 6000;
 const TEMPERATURE_MAX_AGE_MS = 60000;
 const SWEEP_MS = 2200;
+const SWEEP_DELAY_MS = 1200;
+const BOOT_SWEEP_DELAY_MS = 500;
 const SWEEP_COOLDOWN_MS = 10000;
 const IGNITION_WAIT_MS = 3000;
+const LOG_MAX_BYTES = 32 * 1024;
 const IDLE_FLOOR = 1200;
 const TARGET_REDLINE = 6900;
 const definitions = {
@@ -37,13 +40,32 @@ function warmupRedline(oil) {
     return 5800 + (oil - 75) * (TARGET_REDLINE - 5800) / 10;
 }
 
-function telemetry(log = console.log, serialReady = () => false) {
+function diagnosticLog(log, logPath) {
+    return message => {
+        log(message);
+        try {
+            const line = JSON.stringify({ time: new Date().toISOString(), message }) + '\n';
+            const fd = fs.openSync(logPath, 'a', 0o600);
+            try {
+                if (fs.fstatSync(fd).size + Buffer.byteLength(line) > LOG_MAX_BYTES) fs.ftruncateSync(fd, 0);
+                fs.writeSync(fd, line, null, 'utf8');
+            } finally {
+                fs.closeSync(fd);
+            }
+        } catch (_) {
+            // Diagnostics must keep running even when the state directory is unavailable.
+        }
+    };
+}
+
+function telemetry(log = console.log, serialReady = () => false, logPath) {
+    if (logPath) log = diagnosticLog(log, logPath);
     const values = {};
     const firstSamples = new Set(['rpm', 'speed', 'coolant', 'oil', 'throttle']);
     let offSince = null;
     let armed = false;
     let pendingBootSweep = false;
-    let pendingIgnitionAt = null;
+    let pendingSweep = null;
     let lastSweep = -Infinity;
     let sweepState = null;
     let loggedRedline = null;
@@ -57,13 +79,6 @@ function telemetry(log = console.log, serialReady = () => false) {
     function diagnostic(message, now) {
         log(`${message} | rpm=${get('rpm', now, null)} oil=${get('oil', now, null)} ` +
             `speed=${get('speed', now, null)} serial=${serialReady() ? 'open' : 'closed'}`);
-    }
-
-    function startSweep(now) {
-        advanceSweep(now, get('rpm', now, null));
-        lastSweep = now;
-        sweepState = 'active';
-        diagnostic('start sweep: started', now);
     }
 
     function advanceSweep(now, rpm) {
@@ -80,47 +95,62 @@ function telemetry(log = console.log, serialReady = () => false) {
     function observeRpm(rpm, now, first) {
         if (rpm <= 300) {
             if (offSince === null) offSince = now;
-            if (pendingBootSweep) {
+            if (pendingBootSweep && get('rpm', now, null) !== null) {
                 pendingBootSweep = false;
                 diagnostic('start sweep: skipped (engine stopped)', now);
             }
         }
-        if ((first && rpm === 0) ||
-            (offSince !== null && now - offSince >= (lastSweep === -Infinity ? 1000 : 3000))) {
+        if (!armed && ((first && rpm === 0) ||
+            (offSince !== null && now - offSince >= (lastSweep === -Infinity ? 1000 : 3000)))) {
             armed = true;
+            diagnostic('engine off: sweep armed', now);
         }
         if (rpm > 300) offSince = null;
         if (first && rpm >= 450) pendingBootSweep = true;
         if (rpm >= 450 && armed) {
             armed = false;
-            pendingIgnitionAt = null;
+            pendingBootSweep = false;
             if (now - lastSweep < SWEEP_COOLDOWN_MS) diagnostic('start sweep: skipped (cooldown)', now);
-            else if (serialReady()) startSweep(now);
-            else pendingIgnitionAt = now;
+            else pendingSweep = { ignitionAt: now, delayAt: null };
         }
     }
 
     function updateSweep(now, rpm) {
         advanceSweep(now, rpm);
-        if (pendingIgnitionAt !== null) {
-            if (rpm >= 3500 || now - pendingIgnitionAt > IGNITION_WAIT_MS) {
-                pendingIgnitionAt = null;
-                const reason = rpm >= 3500 ? 'RPM too high' : 'ignition wait expired';
-                diagnostic(`start sweep: skipped (${reason})`, now);
-            } else if (rpm !== null && serialReady()) {
-                pendingIgnitionAt = null;
-                startSweep(now);
+        const ready = serialReady();
+        const boot = pendingBootSweep || (pendingSweep !== null && pendingSweep.ignitionAt === null);
+        const speed = boot ? get('speed', now, null) : null;
+        if (boot && speed > 2) {
+            pendingBootSweep = false;
+            pendingSweep = null;
+            diagnostic('start sweep: skipped (vehicle moving)', now);
+        } else if (pendingBootSweep && speed !== null && rpm >= 450 && rpm < 3500 && ready) {
+            pendingBootSweep = false;
+            pendingSweep = { ignitionAt: null, delayAt: now };
+            diagnostic(`start sweep: delayed ${BOOT_SWEEP_DELAY_MS} ms (boot)`, now);
+        }
+        if (pendingSweep === null) return;
+
+        if (rpm === null || rpm <= 300 || rpm >= 3500) {
+            pendingSweep = null;
+            const reason = rpm >= 3500 ? 'RPM too high' : 'engine stopped';
+            diagnostic(`start sweep: skipped (${reason})`, now);
+            return;
+        }
+        if (pendingSweep.delayAt === null) {
+            const deadline = pendingSweep.ignitionAt + IGNITION_WAIT_MS;
+            if (ready || now >= deadline) {
+                pendingSweep.delayAt = Math.min(now, deadline);
+                diagnostic(`start sweep: delayed ${SWEEP_DELAY_MS} ms (ignition)`, now);
             }
         }
-        if (pendingBootSweep) {
-            const speed = get('speed', now, null);
-            if (speed !== null && speed > 2) {
-                pendingBootSweep = false;
-                diagnostic('start sweep: skipped (vehicle moving)', now);
-            } else if (speed !== null && rpm >= 450 && rpm < 3500 && serialReady()) {
-                pendingBootSweep = false;
-                startSweep(now);
-            }
+        const delay = boot ? BOOT_SWEEP_DELAY_MS : SWEEP_DELAY_MS;
+        if (ready && pendingSweep.delayAt !== null && now - pendingSweep.delayAt >= delay &&
+            (!boot || (speed !== null && rpm >= 450))) {
+            pendingSweep = null;
+            lastSweep = now;
+            sweepState = 'active';
+            diagnostic('start sweep: started', now);
         }
     }
 
@@ -139,6 +169,7 @@ function telemetry(log = console.log, serialReady = () => false) {
                     if (key === 'rpm') observeRpm(value, now, first);
                 } else {
                     delete values[key];
+                    if (key === 'rpm' && !firstSamples.has('rpm')) observeRpm(0, now, false);
                 }
             }
             updateSweep(now, get('rpm', now, null));
@@ -146,6 +177,7 @@ function telemetry(log = console.log, serialReady = () => false) {
         line(now) {
             if (firstSamples.has('rpm')) return null;
             const realRpm = get('rpm', now, null);
+            if (realRpm === null) observeRpm(0, now, false);
             const rpm = realRpm === null ? 0 : realRpm;
             const oil = get('oil', now, null);
             const redline = warmupRedline(oil);
@@ -312,8 +344,9 @@ async function subscribe(binding, receive, log = console.log) {
 async function main() {
     const clock = () => process.uptime() * 1000;
     const device = process.env.RPM_BRIDGE_DEV || '/dev/ttyACM0';
-    const port = serial(device, clock);
-    const data = telemetry(console.log, port.ready);
+    const log = diagnosticLog(console.log, process.env.RPM_BRIDGE_LOG || '/var/opt/id8-widgets/state/rpm-bridge.jsonl');
+    const port = serial(device, clock, fs, log);
+    const data = telemetry(log, port.ready);
     const stop = new Promise(resolve => {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);
@@ -322,7 +355,7 @@ async function main() {
         data.receive(name, payload, clock()));
     const timer = setInterval(() => port.send(data.line(clock())), SAMPLE_MS);
     subscriptions.start();
-    console.log(`mgu-rpm-feeder ready, waiting for ${device}`);
+    log(`mgu-rpm-feeder ready, waiting for ${device}`);
 
     await stop;
     clearInterval(timer);

@@ -43,12 +43,14 @@ assert.strictEqual(samples[0], 'SOME/IP first rpm=3000.25 | rpm=3000.25 oil=null
 assert.strictEqual(samples[2], 'start sweep: skipped (vehicle moving) | rpm=3000.25 oil=null speed=100.015625 serial=closed');
 console.log('feeder: exact SOME/IP scaling, qualifier, unavailable and stale samples passed');
 
-function testTelemetry(ready = true) {
+function testTelemetry(ready = true, logPath) {
     const messages = [];
-    const t = telemetry(message => messages.push(message), () => ready);
+    const t = telemetry(message => messages.push(message), () => ready, logPath);
+    const rawRpm = (value, now) => t.receive('statusEngineSpeed2', { actualValueRPMEngineCrankshaft: value }, now);
     return {
         ready: value => { ready = value; },
-        rpm: (value, now) => t.receive('statusEngineSpeed2', { actualValueRPMEngineCrankshaft: value * 4 }, now),
+        rpm: (value, now) => rawRpm(value * 4, now),
+        rawRpm,
         speed: (value, now) => t.receive('statusCarSpeed2', { speedVehicleCentreOfGravity: value * 64 }, now),
         oil: (value, now) => t.receive('statusEngineTemperature', { temperatureEngineOilDrive: value + 48 }, now),
         output: (now, field = 1) => Number(t.line(now).split(' ')[field]),
@@ -62,10 +64,11 @@ function testOfflineRegressions() {
         t.rpm(0, 0);
         t.output(20000);
         t.rpm(850, 21000);
-        assert.strictEqual(t.output(21000), 1000);
-        assert.strictEqual(t.output(21900), 7000);
-        assert(t.output(23199) > 850);
-        assert.strictEqual(t.output(23200), 850);
+        assert.strictEqual(t.output(22199), 850);
+        assert.strictEqual(t.output(22200), 1000);
+        assert.strictEqual(t.output(23100), 7000);
+        assert(t.output(24399) > 850);
+        assert.strictEqual(t.output(24400), 850);
     }
     {
         const t = testTelemetry();
@@ -73,7 +76,7 @@ function testOfflineRegressions() {
         t.rpm(350, 2000);
         t.rpm(260, 2050);
         t.rpm(850, 2100);
-        assert.strictEqual(t.output(2100), 1000);
+        assert.strictEqual(t.output(3300), 1000);
     }
     {
         const t = testTelemetry();
@@ -92,8 +95,8 @@ function testOfflineRegressions() {
         t.ready(true);
         assert.strictEqual(t.output(1000), 900);
         t.speed(0, 1100);
-        assert.strictEqual(t.output(1100), 1000);
-        assert.strictEqual(t.output(3300), 900);
+        assert.strictEqual(t.output(1599), 900);
+        assertSweep(t, 1600, 900);
         t.rpm(900, 12000);
         t.speed(0, 12000);
         assert.strictEqual(t.output(12000), 900);
@@ -103,7 +106,8 @@ function testOfflineRegressions() {
         speedFirst.speed(0, 100);
         assert.strictEqual(speedFirst.output(100), 900);
         speedFirst.ready(true);
-        assert.strictEqual(speedFirst.output(1000), 1000);
+        assert.strictEqual(speedFirst.output(1000), 900);
+        assert.strictEqual(speedFirst.output(1500), 1000);
     }
     {
         const t = testTelemetry(false);
@@ -111,15 +115,27 @@ function testOfflineRegressions() {
         t.rpm(850, 100);
         assert.strictEqual(t.output(100), 850);
         t.ready(true);
-        assert.strictEqual(t.output(3100), 1000);
-        assert.strictEqual(t.output(4000), 7000);
-        assert.strictEqual(t.output(5300), 850);
+        assert.strictEqual(t.output(3100), 850);
+        assert.strictEqual(t.output(4299), 850);
+        t.rpm(850, 4299);
+        assertSweep(t, 4300, 850);
 
         const tooLate = testTelemetry(false);
         tooLate.rpm(0, 0);
         tooLate.rpm(850, 100);
-        tooLate.ready(true);
         assert.strictEqual(tooLate.output(3101), 850);
+        assert.strictEqual(tooLate.output(4300), 850);
+        tooLate.rpm(850, 4300);
+        tooLate.ready(true);
+        assertSweep(tooLate, 4400, 850);
+
+        const opensEarly = testTelemetry(false);
+        opensEarly.rpm(0, 0);
+        opensEarly.rpm(850, 100);
+        opensEarly.ready(true);
+        assert.strictEqual(opensEarly.output(900), 850);
+        assert.strictEqual(opensEarly.output(2099), 850);
+        assertSweep(opensEarly, 2100, 850);
 
         const tooHigh = testTelemetry(false);
         tooHigh.rpm(0, 0);
@@ -132,32 +148,43 @@ function testOfflineRegressions() {
     console.log('feeder: quiet engine-off, cranking dips, oil freshness and delayed serial regressions passed');
 }
 
+function assertSweep(t, start, live) {
+    for (const [elapsed, expected] of [[0, 1000], [450, 4000], [900, 7000], [1100, 7000],
+        [1200, 7000], [1700, (7000 + live) / 2], [2200, live], [2300, live]]) {
+        assert.strictEqual(t.output(start + elapsed), expected, `${elapsed} ms into sweep`);
+    }
+}
+
 function testSweep() {
     const ignition = testTelemetry();
     ignition.rpm(0, 0);
     assert.strictEqual(ignition.output(0), 0);
     ignition.rpm(850, 100);
-    for (const [elapsed, expected] of [[0, 1000], [450, 4000], [900, 7000], [1100, 7000],
-        [1200, 7000], [1700, 3925], [2200, 850], [2300, 850]]) {
-        assert.strictEqual(ignition.output(100 + elapsed), expected, `${elapsed} ms`);
-    }
-    assert.deepStrictEqual(ignition.logs('start sweep:'), ['start sweep: started', 'start sweep: completed']);
+    assert.strictEqual(ignition.output(100), 850);
+    assert.strictEqual(ignition.output(1299), 850);
+    assertSweep(ignition, 1300, 850);
+    assert.deepStrictEqual(ignition.logs('start sweep:'), [
+        'start sweep: delayed 1200 ms (ignition)', 'start sweep: started', 'start sweep: completed'
+    ]);
 
     const stationary = testTelemetry();
     stationary.speed(0, 0);
     stationary.rpm(900, 0);
-    assert.strictEqual(stationary.output(0), 1000);
-    stationary.rpm(900, 2200);
-    assert.strictEqual(stationary.output(2200), 900);
+    assert.strictEqual(stationary.output(0), 900);
+    assert.strictEqual(stationary.output(499), 900);
+    assertSweep(stationary, 500, 900);
     stationary.rpm(900, 11000);
     assert.strictEqual(stationary.output(11000), 900);
-    assert.deepStrictEqual(stationary.logs('start sweep:'), ['start sweep: started', 'start sweep: completed']);
+    assert.deepStrictEqual(stationary.logs('start sweep:'), [
+        'start sweep: delayed 500 ms (boot)', 'start sweep: started', 'start sweep: completed'
+    ]);
 
     const onSpeedBoundary = testTelemetry();
     onSpeedBoundary.rpm(450, 0);
     assert.strictEqual(onSpeedBoundary.output(0), 450);
     onSpeedBoundary.speed(2, 5);
-    assert.strictEqual(onSpeedBoundary.output(5), 1000);
+    assert.strictEqual(onSpeedBoundary.output(5), 450);
+    assert.strictEqual(onSpeedBoundary.output(505), 1000);
 
     const moving = testTelemetry(false);
     moving.rpm(2500, 0);
@@ -167,54 +194,69 @@ function testSweep() {
     moving.ready(true);
     moving.speed(0, 10);
     moving.rpm(900, 10);
-    assert.strictEqual(moving.output(10), 900);
+    assert.strictEqual(moving.output(510), 900);
     assert.deepStrictEqual(moving.logs('start sweep:'), ['start sweep: skipped (vehicle moving)']);
+
+    const startsMoving = testTelemetry();
+    startsMoving.rpm(900, 0);
+    startsMoving.speed(0, 0);
+    startsMoving.speed(40, 499);
+    assert.strictEqual(startsMoving.output(500), 900);
+    assert.deepStrictEqual(startsMoving.logs('start sweep:'), [
+        'start sweep: delayed 500 ms (boot)', 'start sweep: skipped (vehicle moving)'
+    ]);
 
     const lateSpeed = testTelemetry();
     lateSpeed.rpm(900, 0);
     lateSpeed.speed(0, 6001);
     assert.strictEqual(lateSpeed.output(6001), 0);
     lateSpeed.rpm(900, 7000);
-    assert.strictEqual(lateSpeed.output(7000), 1000);
+    assert.strictEqual(lateSpeed.output(7500), 1000);
 
     const hardThrottle = testTelemetry();
     hardThrottle.rpm(0, 0);
     hardThrottle.oil(20, 0);
     hardThrottle.rpm(850, 100);
-    assert.strictEqual(hardThrottle.output(550), 4000);
-    hardThrottle.rpm(3600, 551);
-    assert.strictEqual(hardThrottle.output(551), 3600);
-    hardThrottle.rpm(2500, 552);
-    assert.strictEqual(hardThrottle.output(552), 4050);
-    assert.strictEqual(hardThrottle.output(2300), 4050);
-    assert.deepStrictEqual(hardThrottle.logs('start sweep:'), ['start sweep: started', 'start sweep: aborted at 3600 RPM']);
+    assert.strictEqual(hardThrottle.output(1300), 1000);
+    assert.strictEqual(hardThrottle.output(1750), 4000);
+    hardThrottle.rpm(3600, 1751);
+    assert.strictEqual(hardThrottle.output(1751), 3600);
+    hardThrottle.rpm(2500, 1752);
+    assert.strictEqual(hardThrottle.output(1752), 4050);
+    assert.strictEqual(hardThrottle.output(3500), 4050);
+    assert.deepStrictEqual(hardThrottle.logs('start sweep:'), [
+        'start sweep: delayed 1200 ms (ignition)', 'start sweep: started', 'start sweep: aborted at 3600 RPM'
+    ]);
 
     const changingRpm = testTelemetry();
     changingRpm.rpm(0, 0);
     changingRpm.oil(20, 0);
     changingRpm.rpm(850, 100);
-    changingRpm.rpm(2500, 1799);
-    assert.strictEqual(changingRpm.output(1800), 5525);
-    changingRpm.rpm(850, 2299);
-    assert.strictEqual(changingRpm.output(2300), 850);
+    changingRpm.rpm(2500, 300);
+    assert.strictEqual(changingRpm.output(1299), 4050);
+    assert.strictEqual(changingRpm.output(1300), 1000);
+    changingRpm.rpm(2500, 2999);
+    assert.strictEqual(changingRpm.output(3000), 5525);
+    changingRpm.rpm(850, 3499);
+    assert.strictEqual(changingRpm.output(3500), 850);
 
     const cooldown = testTelemetry();
     cooldown.rpm(0, 0);
     cooldown.rpm(850, 100);
-    assert.strictEqual(cooldown.output(100), 1000);
+    assert.strictEqual(cooldown.output(1300), 1000);
     cooldown.rpm(0, 7000);
     cooldown.rpm(850, 10000);
-    assert.strictEqual(cooldown.output(10000), 850, 'cooldown below 10000 ms');
-    cooldown.rpm(0, 10100);
-    cooldown.rpm(850, 13099);
-    assert.strictEqual(cooldown.output(13099), 850, 'off below 3000 ms');
-    cooldown.rpm(300, 13100);
-    cooldown.rpm(350, 16100);
-    cooldown.rpm(850, 16101);
-    assert.strictEqual(cooldown.output(16101), 1000);
-    cooldown.rpm(300, 20000);
+    assert.strictEqual(cooldown.output(11200), 850, 'cooldown below 10000 ms');
+    cooldown.rpm(0, 11300);
+    cooldown.rpm(850, 14299);
+    assert.strictEqual(cooldown.output(14299), 850, 'off below 3000 ms');
+    cooldown.rpm(300, 14300);
+    cooldown.rpm(350, 17300);
+    cooldown.rpm(850, 17301);
+    assert.strictEqual(cooldown.output(18501), 1000);
+    cooldown.rpm(300, 21000);
     cooldown.rpm(850, 41000);
-    assert.strictEqual(cooldown.output(41000), 1000, 'rearm after a stale nonzero engine-off sample');
+    assert.strictEqual(cooldown.output(42200), 1000, 'rearm after a stale nonzero engine-off sample');
 
     const firstOff = testTelemetry();
     firstOff.rpm(300, 0);
@@ -222,8 +264,49 @@ function testSweep() {
     assert.strictEqual(firstOff.output(999), 850);
     firstOff.rpm(300, 1000);
     firstOff.rpm(850, 2000);
-    assert.strictEqual(firstOff.output(2000), 1000);
+    assert.strictEqual(firstOff.output(3200), 1000);
     console.log('feeder: start sweep timing, live descent, rolling restart, hard throttle and rearm passed');
+}
+
+function testMissingRpmAndDelayCancellation() {
+    for (const missing of [65535, NaN, null]) {
+        const t = testTelemetry();
+        t.rpm(0, 0);
+        t.rpm(850, 100);
+        assertSweep(t, 1300, 850);
+        t.rpm(900, 13000);
+        const off = missing === null ? 19001 : 13001;
+        assert.strictEqual(t.output(off - 1), 900);
+        if (missing !== null) t.rawRpm(missing, off);
+        assert.strictEqual(t.output(off), 0);
+        if (missing !== null) t.rawRpm(missing, off + 2999);
+        assert.strictEqual(t.output(off + 2999), 0);
+        assert.strictEqual(t.logs('engine off:').length, 1);
+        if (missing === null) assert.strictEqual(t.output(off + 4000), 0);
+        else t.rawRpm(missing, off + 4000);
+        assert.strictEqual(t.logs('engine off:').length, 2);
+        const ignition = off + 4001;
+        t.rpm(900, ignition);
+        assert.strictEqual(t.output(ignition), 900);
+        assert.strictEqual(t.output(ignition + 1199), 900);
+        assertSweep(t, ignition + 1200, 900);
+    }
+
+    for (const [rpm, reason] of [[3600, 'RPM too high'], [0, 'engine stopped']]) {
+        const t = testTelemetry();
+        t.rpm(0, 0);
+        t.rpm(900, 100);
+        assert.strictEqual(t.output(100), 900);
+        t.rpm(rpm, 500);
+        assert.strictEqual(t.output(500), rpm);
+        t.rpm(900, 600);
+        assert.strictEqual(t.output(1300), 900);
+        assert.strictEqual(t.output(3500), 900);
+        assert.deepStrictEqual(t.logs('start sweep:'), [
+            'start sweep: delayed 1200 ms (ignition)', `start sweep: skipped (${reason})`
+        ]);
+    }
+    console.log('feeder: invalid and silent RPM rearm, complete delayed sweeps and delay cancellation passed');
 }
 
 function testWarmup() {
@@ -282,7 +365,42 @@ function testWarmup() {
 
 testOfflineRegressions();
 testSweep();
+testMissingRpmAndDelayCancellation();
 testWarmup();
+
+function readLog(file) {
+    return fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+function testDiagnostics() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-bridge-log-'));
+    const file = path.join(dir, 'events.jsonl');
+    try {
+        fs.writeFileSync(file, Buffer.alloc(32 * 1024));
+        const t = testTelemetry(true, file);
+        t.rpm(0, 0);
+        t.rpm(900, 100);
+        for (let now = 100; now <= 4000; now += 34) t.output(now);
+        const records = readLog(file);
+        assert(fs.statSync(file).size < 32 * 1024);
+        assert(records.every(record => Number.isFinite(Date.parse(record.time))));
+        assert.deepStrictEqual(records.map(record => record.message.split(' | ')[0]), [
+            'SOME/IP first rpm=0', 'engine off: sweep armed', 'start sweep: delayed 1200 ms (ignition)',
+            'start sweep: started', 'start sweep: completed'
+        ]);
+
+        const missing = testTelemetry(true, path.join(dir, 'missing', 'events.jsonl'));
+        missing.rpm(900, 0);
+        assert.strictEqual(missing.output(0), 900);
+        assert.strictEqual(fs.existsSync(path.join(dir, 'missing')), false);
+    } finally {
+        fs.unlinkSync(file);
+        fs.rmdirSync(dir);
+    }
+    console.log('feeder: event-only JSONL, 32 KB truncation and missing log directory passed');
+}
+
+testDiagnostics();
 
 async function testSerial() {
     let now = 0;
@@ -486,9 +604,10 @@ async function testSubscriptions() {
         runPoll();
         now = 100;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 3400 });
-        assert.strictEqual(live.line(now), 'T 1000 0 0 90 0 90 0 0\n');
-        assert.strictEqual(live.line(1000), 'T 7000 0 0 90 0 90 0 0\n');
-        now = 2300;
+        assert.strictEqual(live.line(now), 'T 850 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(1300), 'T 1000 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(2200), 'T 7000 0 0 90 0 90 0 0\n');
+        now = 3500;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 4400 });
         assert.strictEqual(live.line(now), 'T 1100 0 0 90 0 90 0 0\n');
         assert.deepStrictEqual(reads, getterNames.slice(0, 1), 'polls accumulated behind a pending getter');
@@ -531,6 +650,7 @@ async function testSubscriptions() {
 function testShutdown() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-bridge-test-'));
     const device = path.join(dir, 'serial');
+    const logPath = path.join(dir, 'events.jsonl');
     fs.writeFileSync(device, '');
     const entry = require.resolve('./mgu-rpm-feeder');
     const bootstrap = `
@@ -575,6 +695,7 @@ Module.runMain();
 `;
     return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['-e', bootstrap, entry, device], {
+            env: Object.assign({}, process.env, { RPM_BRIDGE_LOG: logPath }),
             stdio: ['ignore', 'pipe', 'inherit']
         });
         let output = '';
@@ -590,15 +711,21 @@ Module.runMain();
         child.on('error', reject);
         child.on('close', (code, signal) => {
             const bytes = fs.readFileSync(device, 'ascii');
+            const messages = fs.existsSync(logPath) ? readLog(logPath).map(record => record.message) : [];
+            if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
             fs.unlinkSync(device);
             fs.rmdirSync(dir);
-            resolve({ code, signal, output, bytes });
+            resolve({ code, signal, output, bytes, messages });
         });
-    }).then(({ code, signal, output, bytes }) => {
+    }).then(({ code, signal, output, bytes, messages }) => {
         assert.strictEqual(signal, null, output);
         assert.strictEqual(code, 0, output);
         assert(output.includes('SOME/IP getter pending'), output);
         assert(bytes.startsWith('T 850 '), bytes);
+        assert.deepStrictEqual(messages, [
+            'SOME/IP first rpm=850 | rpm=850 oil=null speed=null serial=closed',
+            `mgu-rpm-feeder ready, waiting for ${device}`, `serial opened ${device}`
+        ]);
         assert.strictEqual(output.match(/^SOME\/IP shutdown /gm).length, 3, output);
         assert(output.endsWith('mgu-rpm-feeder stopped\n'), output);
         console.log('feeder: serial wrote live RPM with a pending initial getter, then SIGTERM shut down all three proxies');
