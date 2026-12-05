@@ -4,7 +4,7 @@
     {
       "id": "mgu-rpm-bridge",
       "kind": "tool",
-      "version": "0.1.4",
+      "version": "0.2.0",
       "mguHmi": [
         "ID8"
       ],
@@ -29,16 +29,16 @@
         }
       },
       "releaseNotes": {
-        "en": "Detects engine shutdown when RPM is invalid or stops arriving, delays the startup sweep by 1.2 seconds after ignition, and keeps native SOME/IP calls strictly serialized.",
-        "zh-CN": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。",
-        "zh-Hans": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。"
+        "en": "Syncs 87 Arcade themes with eight SCX shift-light tables, four triangle-light colors, and the knob light rings. Three warm-up stages progressively raise the redline as oil temperature rises.",
+        "zh-CN": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。",
+        "zh-Hans": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。"
       },
       "artifact": {
-        "name": "mgu-rpm-bridge@0.1.4.tgz",
-        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.4/mgu-rpm-bridge-0.1.4.tgz",
-        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.1.4/mgu-rpm-bridge-0.1.4.tgz",
-        "size": 5914,
-        "sha256": "5fd1365499a9f81a39a0fcb98df26a4d773f5ad8e184d15c4ba00830638f660c"
+        "name": "mgu-rpm-bridge@0.2.0.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.0/mgu-rpm-bridge-0.2.0.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.0/mgu-rpm-bridge-0.2.0.tgz",
+        "size": 6938,
+        "sha256": "446d38b24f4ca26f70d9fbcbf0a43db081ec836a3b3a3540c45c50a39b751766"
       },
       "icon": "rpm-bridge.png",
       "iconSize": 1578,

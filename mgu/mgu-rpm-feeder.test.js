@@ -5,7 +5,35 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { telemetry, serial, subscribe } = require('./mgu-rpm-feeder');
+const { telemetry, serial, subscribe, watchTheme } = require('./mgu-rpm-feeder');
+
+const ratios = [1700, 1080, 760, 590, 480, 400, 335, 300];
+const tolerances = [20, 15, 10, 6, 5, 4, 3, 3];
+
+function firmwareTable(table, prevSpeed, prevRpm) {
+    // protocol.c sends the RPM word and scales throttle. 0x08002ed4 decodes both.
+    return line => {
+        const [, rpmField, speedField, , , , , throttleField] = line.trim().split(' ');
+        const word = Math.floor(Number(rpmField) * 4 + 0.5);
+        const rpm = word === 0x3fff || word === 0xffff ? 0 : (word >>> 2) & 0x3fff;
+        const speedByte = Number(speedField) & 0xff;
+        const speed = speedByte === 255 || speedByte === 0 ? 1 : speedByte;
+        const throttle = Math.floor(Number(throttleField) * 255 / 100 + 0.5);
+        const q = Math.floor((10 * rpm >>> 0) / speed);
+        let g = 0;
+        while (g < 8) {
+            const lower = Math.floor((ratios[g] * (100 - tolerances[g]) >>> 0) / 100);
+            const upper = Math.floor((ratios[g] * (100 + tolerances[g]) >>> 0) / 100);
+            if (q > lower && (g === 0 || q < upper)) break;
+            ++g;
+        }
+        if (speed === 1) table = 0;
+        else if ((speed > prevSpeed || rpm < prevRpm) && g !== 8 && throttle !== 0 && throttle !== 255) table = g;
+        prevSpeed = speed;
+        prevRpm = rpm;
+        return table;
+    };
+}
 
 const samples = [];
 const data = telemetry(message => samples.push(message));
@@ -20,7 +48,7 @@ data.receive('statusEngineTemperature', {
 data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 2001, qualifierActualValueAngleAcceleratorPedal: 1
 }, 0);
-assert.strictEqual(data.line(0), 'T 3000.25 100.015625 0 90 0 105 50.025 0\n');
+assert.strictEqual(data.line(0), 'T 3000.25 50 0 90 0 105 50.025 0\n');
 data.receive('statusEngineTemperature', {
     temperatureEngineDrive: 255, temperatureEngineOilDrive: 168
 }, 1);
@@ -28,13 +56,13 @@ data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 4000,
     qualifierActualValueAngleAcceleratorPedal: 'SIGNALWERT_IST_GUELTIG_UND_ABGESICHERT_UND_PLAUSIBILISIERT'
 }, 1);
-assert.strictEqual(data.line(1), 'T 3000.25 100.015625 0 90 0 120 100 0\n');
+assert.strictEqual(data.line(1), 'T 3000.25 51 0 90 0 120 99 0\n');
 data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 4000, qualifierActualValueAngleAcceleratorPedal: 6
 }, 2);
-assert.strictEqual(data.line(2), 'T 3000.25 100.015625 0 90 0 120 0 0\n');
-assert.strictEqual(data.line(6002), 'T 0 0 0 90 0 120 0 0\n');
-assert.strictEqual(data.line(60002), 'T 0 0 0 90 0 90 0 0\n');
+assert.strictEqual(data.line(2), 'T 3000.25 51 0 90 0 120 1 0\n');
+assert.strictEqual(data.line(6002), 'T 0 2 0 90 0 120 1 0\n');
+assert.strictEqual(data.line(60002), 'T 0 2 0 90 0 90 1 0\n');
 assert.deepStrictEqual(samples.filter(message => message.startsWith('SOME/IP first')).map(message => message.split(' | ')[0]), [
     'SOME/IP first rpm=3000.25', 'SOME/IP first speed=100.015625',
     'SOME/IP first coolant=90', 'SOME/IP first oil=105', 'SOME/IP first throttle=50.025'
@@ -53,6 +81,8 @@ function testTelemetry(ready = true, logPath) {
         rawRpm,
         speed: (value, now) => t.receive('statusCarSpeed2', { speedVehicleCentreOfGravity: value * 64 }, now),
         oil: (value, now) => t.receive('statusEngineTemperature', { temperatureEngineOilDrive: value + 48 }, now),
+        setTheme: t.setTheme,
+        line: t.line,
         output: (now, field = 1) => Number(t.line(now).split(' ')[field]),
         logs: prefix => messages.filter(message => message.startsWith(prefix)).map(message => message.split(' | ')[0])
     };
@@ -82,10 +112,10 @@ function testOfflineRegressions() {
         const t = testTelemetry();
         t.oil(35, 0);
         t.rpm(2500, 30000);
-        assert.strictEqual(t.output(30000), 4050);
+        assert.strictEqual(t.output(30000), 2500);
         assert.strictEqual(t.output(30000, 6), 35);
         t.rpm(2500, 60000);
-        assert.strictEqual(t.output(60000), 4050);
+        assert.strictEqual(t.output(60000), 2500);
         assert.strictEqual(t.output(60001), 2500);
     }
     {
@@ -222,8 +252,8 @@ function testSweep() {
     hardThrottle.rpm(3600, 1751);
     assert.strictEqual(hardThrottle.output(1751), 3600);
     hardThrottle.rpm(2500, 1752);
-    assert.strictEqual(hardThrottle.output(1752), 4050);
-    assert.strictEqual(hardThrottle.output(3500), 4050);
+    assert.strictEqual(hardThrottle.output(1752), 2500);
+    assert.strictEqual(hardThrottle.output(3500), 2500);
     assert.deepStrictEqual(hardThrottle.logs('start sweep:'), [
         'start sweep: delayed 1200 ms (ignition)', 'start sweep: started', 'start sweep: aborted at 3600 RPM'
     ]);
@@ -233,10 +263,10 @@ function testSweep() {
     changingRpm.oil(20, 0);
     changingRpm.rpm(850, 100);
     changingRpm.rpm(2500, 300);
-    assert.strictEqual(changingRpm.output(1299), 4050);
+    assert.strictEqual(changingRpm.output(1299), 2500);
     assert.strictEqual(changingRpm.output(1300), 1000);
     changingRpm.rpm(2500, 2999);
-    assert.strictEqual(changingRpm.output(3000), 5525);
+    assert.strictEqual(changingRpm.output(3000), 4750);
     changingRpm.rpm(850, 3499);
     assert.strictEqual(changingRpm.output(3500), 850);
 
@@ -312,61 +342,160 @@ function testMissingRpmAndDelayCancellation() {
 function testWarmup() {
     const warmup = testTelemetry();
     warmup.speed(40, 0);
-    for (const [oil, redline] of [[20, 3800], [40, 3800], [50, 4300], [60, 4800], [66, 5200],
-        [75, 5800], [80, 6350], [85, 6900], [100, 6900]]) {
-        warmup.oil(oil, 0);
-        warmup.rpm(redline, 0);
-        assert.strictEqual(warmup.output(0), 6900, `${oil} C`);
-        assert.strictEqual(warmup.output(0, 6), oil, 'serial oil is the measured temperature');
-        warmup.rpm(3750, 0);
-        assert.strictEqual(warmup.output(0), oil >= 85 ? 3750 : 1200 + 2550 * 5700 / (redline - 1200));
+    warmup.rpm(3750.25, 0);
+    const latch = firmwareTable(7, 254, 3750);
+    let now = 0;
+    for (const [oil, table] of [[null, 3], [20, 0], [49, 0], [50, 1], [67, 1], [68, 2],
+        [84, 2], [85, 3], [100, 3]]) {
+        if (oil !== null) warmup.oil(oil, now);
+        const first = warmup.line(now);
+        const second = warmup.line(now + 34);
+        for (const frame of [first, second]) {
+            const [, rpm, , , , , temperature] = frame.trim().split(' ').map(Number);
+            assert.strictEqual(rpm, 3750.25, `${oil} C`);
+            assert.strictEqual(temperature, oil === null ? 90 : oil);
+        }
+        latch(first);
+        assert.strictEqual(latch(second), table, `${oil} C`);
+        now += 68;
     }
-
-    const coldIdle = testTelemetry();
-    coldIdle.speed(40, 0);
-    coldIdle.oil(20, 0);
-    for (const rpm of [850, 1199.75, 1200]) {
-        coldIdle.rpm(rpm, 0);
-        assert.strictEqual(coldIdle.output(0), rpm);
-    }
-    coldIdle.rpm(5000, 0);
-    assert.strictEqual(coldIdle.output(0), 7200);
+    assert.deepStrictEqual(warmup.logs('oil warm-up:'), [
+        'oil warm-up: table 0', 'oil warm-up: table 1', 'oil warm-up: table 2', 'oil warm-up: skin table'
+    ]);
 
     const oilAge = testTelemetry();
+    oilAge.setTheme('frame_zero');
     oilAge.speed(40, 0);
     oilAge.rpm(2500, 0);
     assert.strictEqual(oilAge.output(0), 2500);
     oilAge.oil(20, 0);
-    oilAge.rpm(2500, 60000);
-    assert.strictEqual(oilAge.output(60000), 4050);
-    assert.strictEqual(oilAge.output(60001), 2500);
-    oilAge.oil(20, 60002);
-    assert.strictEqual(oilAge.output(60002), 4050);
-    oilAge.oil(207, 60003);
-    assert.strictEqual(oilAge.output(60003), 2500);
+    oilAge.rpm(2500, 59966);
+    const agedLatch = firmwareTable(7, 254, 2500);
+    agedLatch(oilAge.line(59966));
+    assert.strictEqual(agedLatch(oilAge.line(60000)), 0);
+    agedLatch(oilAge.line(60001));
+    assert.strictEqual(agedLatch(oilAge.line(60035)), 7);
+    oilAge.oil(20, 60036);
+    agedLatch(oilAge.line(60036));
+    assert.strictEqual(agedLatch(oilAge.line(60070)), 0);
+    oilAge.oil(207, 60071);
+    agedLatch(oilAge.line(60071));
+    assert.strictEqual(agedLatch(oilAge.line(60105)), 7);
     assert.deepStrictEqual(oilAge.logs('oil warm-up:'), [
-        'oil warm-up: redline 3800 RPM', 'oil warm-up: real RPM',
-        'oil warm-up: redline 3800 RPM', 'oil warm-up: real RPM'
+        'oil warm-up: table 0', 'oil warm-up: skin table',
+        'oil warm-up: table 0', 'oil warm-up: skin table'
     ]);
 
-    const logs = testTelemetry();
-    logs.speed(40, 0);
-    logs.rpm(2500, 0);
-    for (const oil of [40, 47, 49, 50, 50, 59, 60, 85, 100]) {
-        logs.oil(oil, 0);
-        logs.output(0);
+    for (const [oil, theme, hot, restore] of [[40, 'stock', 3, 0], [60, 'cyber', 4, 1],
+        [80, 'mecha', 5, 2], [85, 'mecha_02', 6, 6], [null, 'frame_zero', 7, 7]]) {
+        const t = testTelemetry();
+        t.setTheme(theme);
+        if (oil !== null) t.oil(oil, 0);
+        t.rpm(0, 0);
+        t.rpm(1200, 100);
+        const sweepLatch = firmwareTable(0, 254, 1200);
+        sweepLatch(t.line(1300));
+        assert.strictEqual(sweepLatch(t.line(1334)), hot);
+        assert.strictEqual(sweepLatch(t.line(2200)), hot);
+        sweepLatch(t.line(3500));
+        const real = t.line(3534);
+        assert.strictEqual(sweepLatch(real), restore);
+        assert(real.startsWith('T 1200 '));
     }
-    assert.deepStrictEqual(logs.logs('oil warm-up:'), [
-        'oil warm-up: redline 3800 RPM', 'oil warm-up: redline 4300 RPM',
-        'oil warm-up: redline 4800 RPM', 'oil warm-up: real RPM'
-    ]);
-    console.log('feeder: warm-up curve, idle, RPM cap, real oil, stale/invalid samples and logs passed');
+    console.log('feeder: three warm-up tables, unscaled RPM, oil expiry and sweep table handoff passed');
+}
+
+function testTableSelection() {
+    const speeds = Array.from({ length: 252 }, (_, index) => index + 3);
+    let integerPoints = 0;
+    let warmupPoints = 0;
+    let quarterGaps = 0;
+    for (let table = 0; table < 8; ++table) {
+        const unknownTable = (table + 1) % 8;
+        const lower = Math.floor(ratios[table] * (100 - tolerances[table]) / 100);
+        const upper = Math.floor(ratios[table] * (100 + tolerances[table]) / 100);
+        for (let rpm = 500; rpm <= 10000; ++rpm) {
+            const best = speeds.reduce((distance, s) => {
+                const q = Math.floor(10 * rpm / s);
+                if (q <= lower || (table !== 0 && q >= upper)) return distance;
+                return Math.min(distance, Math.abs(q - ratios[table]));
+            }, Infinity);
+            const inRange = rpm >= 600 && rpm <= 7200;
+            const inWarmupRange = table < 3 && rpm < 600;
+            const samples = inRange && rpm < 7200 ? [rpm, rpm + 0.25, rpm + 0.5, rpm + 0.75] : [rpm];
+            for (const sample of samples) {
+                const t = testTelemetry();
+                t.speed(40, 0);
+                if (table < 3) t.oil([49, 67, 84][table], 0);
+                else t.setTheme(['stock', 'cyber', 'mecha', 'mecha_02', 'frame_zero'][table - 3]);
+                t.rpm(sample, 0);
+                const first = t.line(0);
+                const second = t.line(34);
+                const speed = Number(second.split(' ')[2]);
+                assert.strictEqual(Number(second.split(' ')[1]), sample);
+                const latch = firmwareTable(unknownTable, 2, rpm + 1);
+                if (best === Infinity) {
+                    assert.strictEqual(Number(first.split(' ')[2]), 254, `fallback at table ${table}, RPM ${sample}`);
+                    assert.strictEqual(speed, 254);
+                    if (inRange) ++quarterGaps;
+                } else if (sample === 4095.75) {
+                    assert.strictEqual(latch(first), unknownTable);
+                    assert.strictEqual(latch(second), unknownTable);
+                    if (inRange) ++quarterGaps;
+                } else {
+                    assert(speed >= 3 && speed <= 254);
+                    assert.strictEqual(Number(first.split(' ')[2]), speed - 1);
+                    assert.strictEqual(Math.abs(Math.floor(10 * rpm / speed) - ratios[table]), best);
+                    latch(first);
+                    assert.strictEqual(latch(second), table, `table ${table}, RPM ${sample}`);
+                    if (inRange && sample === rpm) ++integerPoints;
+                    if (inWarmupRange) ++warmupPoints;
+                }
+            }
+        }
+    }
+    assert.strictEqual(integerPoints, 52808);
+    assert.strictEqual(warmupPoints, 300);
+    const quarterTotal = 8 * ((7200 - 600) * 4 + 1);
+    assert.strictEqual(quarterGaps, 8); // The reserved 4095.75 RPM word cannot update any table.
+    console.log(`feeder: SCX 0x08002ed4, 600–7200 RPM, ${integerPoints}/52808 integer points exact, ` +
+        `${quarterTotal - quarterGaps}/${quarterTotal} quarter-RPM points exact. ` +
+        `500–599 RPM, ${warmupPoints}/300 warm-up integer points exact.`);
+
+    const t = testTelemetry();
+    t.speed(40, 0);
+    t.rpm(3000, 0);
+    assert.strictEqual(t.output(0, 2), 50);
+    assert.strictEqual(t.output(34, 2), 51);
+    assert.strictEqual(t.output(999, 2), 51);
+    assert.strictEqual(t.output(1000, 2), 50);
+    assert.strictEqual(t.output(1034, 2), 51);
+    t.oil(49, 1050);
+    assert.strictEqual(t.output(1050, 2), 17);
+    assert.strictEqual(t.output(1084, 2), 18);
+    t.rpm(499.75, 1100);
+    assert.strictEqual(t.output(1100, 2), 2);
+    t.oil(85, 1134);
+    t.setTheme('frame_zero');
+    t.rpm(8000, 1134);
+    assert.strictEqual(t.output(1134, 2), 254);
+    t.rpm(3000, 1168);
+    assert.strictEqual(t.output(1168, 2), 99);
+    assert.strictEqual(t.output(1202, 2), 100);
+
+    const latch = firmwareTable(5, 2, 680);
+    assert.strictEqual(latch('T 680 5 0 90 0 90 99 0'), 5, 'strict lower boundary at q=1360');
+    assert.strictEqual(latch('T 680 6 0 90 0 90 0 0'), 5, 'zero throttle inhibits latch');
+    assert.strictEqual(latch('T 680 7 0 90 0 90 100 0'), 5, '255 throttle inhibits latch');
+    assert.strictEqual(latch('T 679 7 0 90 0 90 1 0'), 1, 'RPM decrease updates at constant speed');
+    assert.strictEqual(latch('T 679 1 0 90 0 90 0 0'), 0, 'speed 1 forces table 0');
 }
 
 testOfflineRegressions();
 testSweep();
 testMissingRpmAndDelayCancellation();
 testWarmup();
+testTableSelection();
 
 function readLog(file) {
     return fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -401,6 +530,133 @@ function testDiagnostics() {
 }
 
 testDiagnostics();
+
+async function testThemes() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-bridge-themes-'));
+    const file = path.join(dir, 'settings.json');
+    const log = path.join(dir, 'events.jsonl');
+    const t = testTelemetry(true, log);
+    t.speed(40, 0);
+    t.rpm(3000, 0);
+    const latch = firmwareTable(0, 254, 3000);
+    let mtime = 1700000000;
+    let now = 0;
+    let reads = 0;
+    let denied = false;
+    let runPoll;
+    let close;
+    let start;
+    const started = new Promise(resolve => { start = resolve; });
+    const setInterval = global.setInterval;
+    const clearInterval = global.clearInterval;
+    const timer = {};
+    let cancelled;
+    const permissionError = () => Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const io = {
+        stat: fs.stat,
+        access(name, mode, done) {
+            if (denied) process.nextTick(() => done(permissionError()));
+            else fs.access(name, mode, done);
+        },
+        readFile(name, encoding, done) {
+            ++reads;
+            if (denied) process.nextTick(() => done(permissionError()));
+            else fs.readFile(name, encoding, done);
+        }
+    };
+
+    function write(text) {
+        fs.writeFileSync(file, text);
+        ++mtime;
+        fs.utimesSync(file, mtime, mtime);
+    }
+
+    function expect(table, iat, load) {
+        const first = t.line(now);
+        const second = t.line(now + 34);
+        for (const frame of [first, second]) {
+            const fields = frame.trim().split(' ').map(Number);
+            assert.strictEqual(fields[3], load);
+            assert.strictEqual(fields[8], iat);
+        }
+        latch(first);
+        assert.strictEqual(latch(second), table);
+        now += 68;
+    }
+
+    try {
+        write('{"theme":"cyber"}');
+        global.setInterval = (fn, delay) => {
+            assert.strictEqual(delay, 1000);
+            runPoll = fn;
+            return timer;
+        };
+        global.clearInterval = id => { cancelled = id; };
+        close = watchTheme(file, theme => { t.setTheme(theme); start(); }, io);
+        await started;
+        assert.strictEqual(reads, 1);
+        expect(4, 40, 0);
+        await runPoll();
+        assert.strictEqual(reads, 1);
+
+        const themes = [
+            ['cyber', 4, 40, 0], ['cyber_tunnel', 4, 40, 0], ['aerogp', 4, 40, 0],
+            ['mecha_00', 4, 40, 0], ['frame_78', 4, 40, 0], ['bayshore', 4, 40, 0],
+            ['stock', 3, 0, 0], ['touge', 3, 120, 65], ['calibrate', 3, 0, 0],
+            ['mecha', 5, 80, 65], ['mecha_02', 6, 0, 30], ['frame_uni', 6, 0, 30],
+            ['frame_zero', 7, 120, 65]
+        ];
+        for (const [theme, table, iat, load] of themes) {
+            write(JSON.stringify({ theme }));
+            await runPoll();
+            expect(table, iat, load);
+        }
+        write('{broken');
+        await runPoll();
+        expect(3, 0, 0);
+        const afterBadJson = reads;
+        await runPoll();
+        assert.strictEqual(reads, afterBadJson);
+        write('{"theme":"__proto__"}');
+        await runPoll();
+        expect(3, 0, 0);
+        write('{"theme":"mecha"}');
+        await runPoll();
+        expect(5, 80, 65);
+        fs.unlinkSync(file);
+        await runPoll();
+        expect(3, 0, 0);
+        write('{"theme":"frame_zero"}');
+        await runPoll();
+        expect(7, 120, 65);
+        denied = true;
+        await runPoll();
+        expect(3, 0, 0);
+        write('{"theme":"frame_uni"}');
+        await runPoll();
+        expect(3, 0, 0);
+        denied = false;
+        await runPoll();
+        expect(6, 0, 30);
+
+        const changes = ['stock'].concat(themes.map(([theme]) => theme),
+            ['stock', 'mecha', 'stock', 'frame_zero', 'stock', 'frame_uni']);
+        assert.deepStrictEqual(readLog(log).map(event => event.message).filter(msg => msg.startsWith('87 Arcade theme:')),
+            changes.slice(1).map((theme, index) => `87 Arcade theme: ${changes[index]} -> ${theme}`));
+        close();
+        assert.strictEqual(cancelled, timer);
+        write('{"theme":"stock"}');
+        await runPoll();
+        expect(6, 0, 30);
+    } finally {
+        global.setInterval = setInterval;
+        global.clearInterval = clearInterval;
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+        fs.unlinkSync(log);
+        fs.rmdirSync(dir);
+    }
+    console.log('feeder: all 13 settings themes, mtime cache, JSONL, missing/denied/malformed file and timer shutdown passed');
+}
 
 async function testSerial() {
     let now = 0;
@@ -440,10 +696,11 @@ async function testSerial() {
         }
     };
     const port = serial('/dev/test-bridge', () => now, io, event => events.push(event));
-    const message = 'T 3000 0 0 90 0 90 0 0\n';
+    const message = 'T 3000 25 0 90 0 90 1 0\n';
+    let sampleCount = 0;
     function tick(at) {
         now = at;
-        port.send(message);
+        port.send(() => { ++sampleCount; return message; });
     }
     tick(0);
     assert.strictEqual(port.ready(), false);
@@ -468,12 +725,15 @@ async function testSerial() {
     tick(4070);
     assert.strictEqual(opens, 3);
     assert.strictEqual(written.join(''), message.repeat(3));
+    assert.strictEqual(sampleCount, 4, 'rate limit and reconnect waits must not consume frames');
     assert.deepStrictEqual(events, [
         'serial opened /dev/test-bridge', 'serial disconnected /dev/test-bridge',
         'serial opened /dev/test-bridge'
     ]);
     holdWrite = true;
     tick(4104);
+    tick(4138);
+    assert.strictEqual(sampleCount, 5, 'a pending write must not consume another frame');
     const closing = port.close();
     assert.strictEqual(port.ready(), false);
     assert.strictEqual(closed, 2);
@@ -593,7 +853,7 @@ async function testSubscriptions() {
         assert.deepStrictEqual(reads.splice(0), getterNames);
         assert.strictEqual(calls.length, received);
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
-        assert.strictEqual(live.line(now), 'T 0 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(now), 'T 0 2 0 90 0 90 1 0\n');
 
         const started = holdNextRead();
         const polling = runPoll();
@@ -604,12 +864,12 @@ async function testSubscriptions() {
         runPoll();
         now = 100;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 3400 });
-        assert.strictEqual(live.line(now), 'T 850 0 0 90 0 90 0 0\n');
-        assert.strictEqual(live.line(1300), 'T 1000 0 0 90 0 90 0 0\n');
-        assert.strictEqual(live.line(2200), 'T 7000 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(now), 'T 850 13 0 90 0 90 1 0\n');
+        assert.strictEqual(live.line(1300), 'T 1000 17 0 90 0 90 1 0\n');
+        assert.strictEqual(live.line(2200), 'T 7000 118 0 90 0 90 1 0\n');
         now = 3500;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 4400 });
-        assert.strictEqual(live.line(now), 'T 1100 0 0 90 0 90 0 0\n');
+        assert.strictEqual(live.line(now), 'T 1100 19 0 90 0 90 1 0\n');
         assert.deepStrictEqual(reads, getterNames.slice(0, 1), 'polls accumulated behind a pending getter');
         finishRead();
         await polling;
@@ -651,7 +911,9 @@ function testShutdown() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-bridge-test-'));
     const device = path.join(dir, 'serial');
     const logPath = path.join(dir, 'events.jsonl');
+    const settings = path.join(dir, 'settings.json');
     fs.writeFileSync(device, '');
+    fs.writeFileSync(settings, '{"theme":"cyber"}');
     const entry = require.resolve('./mgu-rpm-feeder');
     const bootstrap = `
 const Module = require('module');
@@ -661,16 +923,24 @@ const load = Module._load;
 const device = process.argv[2];
 let finishGetter;
 let serialTimerReady = false;
+let themeTimer;
 const hostSetInterval = global.setInterval;
+const hostClearInterval = global.clearInterval;
 global.setInterval = (fn, ms) => {
     const timer = hostSetInterval(fn, ms);
     if (ms === 34) serialTimerReady = true;
+    if (ms === 1000) themeTimer = timer;
     return timer;
+};
+global.clearInterval = timer => {
+    if (timer === themeTimer) console.log('theme poll stopped');
+    hostClearInterval(timer);
 };
 process.once('SIGTERM', () => finishGetter({}));
 setTimeout(() => process.exit(2), 5000).unref();
 const serialCheck = setInterval(() => {
-    if (fs.statSync(device).size === 0) return;
+    const frames = fs.readFileSync(device, 'ascii').match(/^T 850 [0-9]+ 0 90 0 90 1 40$/gm) || [];
+    if (frames.length < 2) return;
     clearInterval(serialCheck);
     console.log('serial sample written');
 }, 10);
@@ -695,7 +965,7 @@ Module.runMain();
 `;
     return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['-e', bootstrap, entry, device], {
-            env: Object.assign({}, process.env, { RPM_BRIDGE_LOG: logPath }),
+            env: Object.assign({}, process.env, { RPM_BRIDGE_LOG: logPath, ARCADE_SETTINGS_FILE: settings }),
             stdio: ['ignore', 'pipe', 'inherit']
         });
         let output = '';
@@ -714,6 +984,7 @@ Module.runMain();
             const messages = fs.existsSync(logPath) ? readLog(logPath).map(record => record.message) : [];
             if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
             fs.unlinkSync(device);
+            fs.unlinkSync(settings);
             fs.rmdirSync(dir);
             resolve({ code, signal, output, bytes, messages });
         });
@@ -721,11 +992,13 @@ Module.runMain();
         assert.strictEqual(signal, null, output);
         assert.strictEqual(code, 0, output);
         assert(output.includes('SOME/IP getter pending'), output);
-        assert(bytes.startsWith('T 850 '), bytes);
-        assert.deepStrictEqual(messages, [
+        assert(bytes.includes('T 850 17 0 90 0 90 1 40\n'), bytes);
+        assert.deepStrictEqual(messages.filter(msg => msg.startsWith('87 Arcade theme:')), ['87 Arcade theme: stock -> cyber']);
+        assert.deepStrictEqual(messages.filter(msg => !msg.startsWith('87 Arcade theme:')), [
             'SOME/IP first rpm=850 | rpm=850 oil=null speed=null serial=closed',
             `mgu-rpm-feeder ready, waiting for ${device}`, `serial opened ${device}`
         ]);
+        assert(output.includes('theme poll stopped'), output);
         assert.strictEqual(output.match(/^SOME\/IP shutdown /gm).length, 3, output);
         assert(output.endsWith('mgu-rpm-feeder stopped\n'), output);
         console.log('feeder: serial wrote live RPM with a pending initial getter, then SIGTERM shut down all three proxies');
@@ -733,7 +1006,7 @@ Module.runMain();
 }
 
 const deadline = setTimeout(() => { throw new Error('async feeder tests timed out'); }, 6000);
-testSerial().then(testSubscriptions).then(testShutdown).then(() => clearTimeout(deadline), err => {
+testThemes().then(testSerial).then(testSubscriptions).then(testShutdown).then(() => clearTimeout(deadline), err => {
     clearTimeout(deadline);
     console.error(err.stack);
     process.exitCode = 1;

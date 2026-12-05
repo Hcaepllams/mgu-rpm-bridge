@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Detects engine shutdown when RPM is invalid or stops arriving, delays the startup sweep by 1.2 seconds after ignition, and keeps native SOME/IP calls strictly serialized.",
-            "zh-CN": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。",
-            "zh-Hans": "修复熄火时转速无效或停止上报导致的漏判，点火后延迟 1.2 秒扫表，并保留 SOME/IP 原生调用的严格串行执行。",
+            "en": "Syncs 87 Arcade themes with eight SCX shift-light tables, four triangle-light colors, and the knob light rings. Three warm-up stages progressively raise the redline as oil temperature rises.",
+            "zh-CN": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。",
+            "zh-Hans": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",
