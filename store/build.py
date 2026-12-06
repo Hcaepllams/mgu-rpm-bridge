@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Pairs with the S58 full-band linear shift-light configuration. The knob rings follow RPM, and both triangles flash red at the active shift point.",
-            "zh-CN": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。",
-            "zh-Hans": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。",
+            "en": "Pairs with the #87 GT4 Black & Gold SCX configuration. Six oil-temperature stages set the shift point. The knob rings follow RPM, and the triangles warn in red before flashing at the shift point.",
+            "zh-CN": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
+            "zh-Hans": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",

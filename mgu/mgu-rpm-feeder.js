@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('fs');
-const { promisify } = require('util');
 const interfaces = require('./someip-interfaces.json');
 
 const SAMPLE_MS = 34;
@@ -15,33 +14,19 @@ const BOOT_SWEEP_DELAY_MS = 500;
 const SWEEP_COOLDOWN_MS = 10000;
 const IGNITION_WAIT_MS = 3000;
 const LOG_MAX_BYTES = 32 * 1024;
-const THEME_POLL_MS = 1000;
 const TABLE_REFRESH_MS = 1000;
 const TABLE_RATIO = [1700, 1080, 760, 590, 480, 400, 335, 300];
 const TABLE_TOLERANCE = [20, 15, 10, 6, 5, 4, 3, 3];
+const HOT_TABLE = 5;
 const KNOB_RPM = [
     [900, 1100, 1300, 1500, 2750, 3050, 3300, 3550, 3800],
-    [950, 1200, 1500, 1800, 3700, 4100, 4450, 4800, 5200],
-    [1000, 1350, 1700, 2050, 4400, 4850, 5300, 5750, 6200],
+    [950, 1200, 1450, 1700, 3250, 3550, 3850, 4200, 4500],
+    [950, 1250, 1550, 1850, 3700, 4100, 4450, 4800, 5200],
+    [1000, 1300, 1650, 2000, 4200, 4650, 5050, 5500, 5900],
+    [1000, 1350, 1750, 2100, 4600, 5100, 5550, 6050, 6500],
     [1000, 1400, 1800, 2200, 4900, 5450, 6000, 6500, 7000]
 ];
 const LOAD_STEPS = [0, 12, 22, 32, 42, 52, 62, 72, 82, 95];
-// [hot shift-light table, triangle iat]
-const SKINS = new Map([
-    ['stock', [3, 120]],
-    ['touge', [3, 80]],
-    ['calibrate', [3, 120]],
-    ['cyber', [4, 0]],
-    ['cyber_tunnel', [4, 0]],
-    ['aerogp', [4, 0]],
-    ['mecha_00', [4, 0]],
-    ['frame_78', [4, 0]],
-    ['bayshore', [4, 0]],
-    ['mecha', [5, 40]],
-    ['mecha_02', [6, 120]],
-    ['frame_uni', [6, 120]],
-    ['frame_zero', [7, 80]]
-]);
 const definitions = {
     statusEngineSpeed2: [
         ['rpm', 'actualValueRPMEngineCrankshaft', 4, 0, 65535, 0, 10000]
@@ -58,29 +43,25 @@ const definitions = {
     ]
 };
 
-function skinTable(theme) {
-    return (SKINS.get(theme) || SKINS.get('stock'))[0];
-}
-
 function warmupTable(oil) {
-    if (oil === null || oil >= 85) return null;
-    if (oil < 50) return 0;
-    return oil < 68 ? 1 : 2;
-}
-
-function flashRpm(table) {
-    return KNOB_RPM[Math.min(table, 3)][8];
+    if (oil === null || oil >= 85) return HOT_TABLE;
+    if (oil < 40) return 0;
+    if (oil < 52) return 1;
+    if (oil < 64) return 2;
+    return oil < 74 ? 3 : 4;
 }
 
 function knobLoad(outputRpm, table) {
-    const thresholds = KNOB_RPM[Math.min(table, 3)];
+    const thresholds = KNOB_RPM[table];
     let step = 0;
     while (step < thresholds.length && outputRpm >= thresholds[step]) ++step;
     return LOAD_STEPS[step];
 }
 
-function triangleIat(theme, outputRpm, table) {
-    return outputRpm >= flashRpm(table) ? 180 : SKINS.get(theme)[1];
+function triangleIat(outputRpm, table) {
+    const thresholds = KNOB_RPM[table];
+    if (outputRpm >= thresholds[8]) return 180;
+    return outputRpm >= thresholds[6] ? 120 : 0;
 }
 
 function tableSpeed(rpm, table) {
@@ -103,44 +84,6 @@ function tableSpeed(rpm, table) {
         }
     }
     return best;
-}
-
-function watchTheme(file, setTheme, io = fs) {
-    const stat = promisify(io.stat);
-    const access = promisify(io.access);
-    const readFile = promisify(io.readFile);
-    let mtimeMs;
-    let reading = false;
-    let closed = false;
-
-    async function poll() {
-        if (closed || reading) return;
-        reading = true;
-        let theme = 'stock';
-        try {
-            const info = await stat(file);
-            if (info.mtimeMs === mtimeMs) {
-                await access(file, fs.constants.R_OK);
-                return;
-            }
-            const text = await readFile(file, 'utf8');
-            mtimeMs = info.mtimeMs;
-            const config = JSON.parse(text);
-            if (config) theme = config.theme;
-        } catch (err) {
-            if (err.code) mtimeMs = undefined;
-        } finally {
-            reading = false;
-        }
-        if (!closed) setTheme(theme);
-    }
-
-    poll();
-    const timer = setInterval(poll, THEME_POLL_MS);
-    return () => {
-        closed = true;
-        clearInterval(timer);
-    };
 }
 
 function diagnosticLog(log, logPath) {
@@ -171,8 +114,7 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
     let pendingSweep = null;
     let lastSweep = -Infinity;
     let sweepState = null;
-    let loggedWarmup = null;
-    let theme = 'stock';
+    let loggedWarmup = HOT_TABLE;
     let kickedTable = null;
     let kickAt = -Infinity;
     let kickSecond = false;
@@ -262,12 +204,6 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
     }
 
     return {
-        setTheme(next) {
-            if (!SKINS.has(next)) next = 'stock';
-            if (next === theme) return;
-            log(`87 Arcade theme: ${theme} -> ${next}`);
-            theme = next;
-        },
         receive(name, payload, now) {
             for (const [key, member, divisor, offset, invalid, min, max] of definitions[name]) {
                 const raw = payload && payload[member];
@@ -295,7 +231,7 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
             const oil = get('oil', now, null);
             const warmup = warmupTable(oil);
             if (warmup !== loggedWarmup) {
-                diagnostic(warmup === null ? 'oil warm-up: skin table' : `oil warm-up: table ${warmup}`, now);
+                diagnostic(`oil warm-up: table ${warmup}`, now);
                 loggedWarmup = warmup;
             }
 
@@ -308,9 +244,9 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
                 else outputRpm = 7000 + (rpm - 7000) * (elapsed - 1200) / (SWEEP_MS - 1200);
                 outputRpm = Math.floor(outputRpm * 4) / 4;
             }
-            const table = sweepState === 'active' || warmup === null ? skinTable(theme) : warmup;
+            const table = sweepState === 'active' ? HOT_TABLE : warmup;
             const load = knobLoad(outputRpm, table);
-            const iat = triangleIat(theme, outputRpm, table);
+            const iat = triangleIat(outputRpm, table);
             const throttle = Math.max(1, Math.min(99, get('throttle', now, 1)));
             return emit(() => {
                 let speed = outputRpm < 500 ? 2 : tableSpeed(outputRpm, table);
@@ -480,8 +416,6 @@ async function main() {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);
     });
-    const closeTheme = watchTheme(process.env.ARCADE_SETTINGS_FILE ||
-        '/var/opt/id8-widgets/state/club-dashboard-settings.json', data.setTheme);
     const subscriptions = await subscribe(require('/usr/lib/someip.node'), (name, payload) =>
         data.receive(name, payload, clock()));
     const timer = setInterval(() => data.line(clock(), port.send), SAMPLE_MS);
@@ -490,7 +424,6 @@ async function main() {
 
     await stop;
     clearInterval(timer);
-    closeTheme();
     await Promise.all([port.close(), subscriptions.close()]);
     process.stdout.write('mgu-rpm-feeder stopped\n', () => process.exit(0));
 }
@@ -502,4 +435,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { telemetry, serial, subscribe, watchTheme };
+module.exports = { telemetry, serial, subscribe, tableSpeed };

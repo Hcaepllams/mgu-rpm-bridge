@@ -4,7 +4,7 @@
     {
       "id": "mgu-rpm-bridge",
       "kind": "tool",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "mguHmi": [
         "ID8"
       ],
@@ -29,16 +29,16 @@
         }
       },
       "releaseNotes": {
-        "en": "Pairs with the S58 full-band linear shift-light configuration. The knob rings follow RPM, and both triangles flash red at the active shift point.",
-        "zh-CN": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。",
-        "zh-Hans": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。"
+        "en": "Pairs with the #87 GT4 Black & Gold SCX configuration. Six oil-temperature stages set the shift point. The knob rings follow RPM, and the triangles warn in red before flashing at the shift point.",
+        "zh-CN": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
+        "zh-Hans": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。"
       },
       "artifact": {
-        "name": "mgu-rpm-bridge@0.2.1.tgz",
-        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.1/mgu-rpm-bridge-0.2.1.tgz",
-        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.1/mgu-rpm-bridge-0.2.1.tgz",
-        "size": 7188,
-        "sha256": "083a165b06c3027e2f1efb737e775c5fef6cd1b72831e0a4bb407ac961590694"
+        "name": "mgu-rpm-bridge@0.2.2.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.2/mgu-rpm-bridge-0.2.2.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.2/mgu-rpm-bridge-0.2.2.tgz",
+        "size": 6607,
+        "sha256": "cd298f7e0613438c70b89edefc160ddf03d5ffd284671e180952d61081452fff"
       },
       "icon": "rpm-bridge.png",
       "iconSize": 1578,
