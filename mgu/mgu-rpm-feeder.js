@@ -19,21 +19,28 @@ const THEME_POLL_MS = 1000;
 const TABLE_REFRESH_MS = 1000;
 const TABLE_RATIO = [1700, 1080, 760, 590, 480, 400, 335, 300];
 const TABLE_TOLERANCE = [20, 15, 10, 6, 5, 4, 3, 3];
-// [hot shift-light table, triangle iat, knob load]
+const KNOB_RPM = [
+    [900, 1100, 1300, 1500, 2750, 3050, 3300, 3550, 3800],
+    [950, 1200, 1500, 1800, 3700, 4100, 4450, 4800, 5200],
+    [1000, 1350, 1700, 2050, 4400, 4850, 5300, 5750, 6200],
+    [1000, 1400, 1800, 2200, 4900, 5450, 6000, 6500, 7000]
+];
+const LOAD_STEPS = [0, 12, 22, 32, 42, 52, 62, 72, 82, 95];
+// [hot shift-light table, triangle iat]
 const SKINS = new Map([
-    ['stock', [3, 0, 0]],
-    ['touge', [3, 120, 65]],
-    ['calibrate', [3, 0, 0]],
-    ['cyber', [4, 40, 0]],
-    ['cyber_tunnel', [4, 40, 0]],
-    ['aerogp', [4, 40, 0]],
-    ['mecha_00', [4, 40, 0]],
-    ['frame_78', [4, 40, 0]],
-    ['bayshore', [4, 40, 0]],
-    ['mecha', [5, 80, 65]],
-    ['mecha_02', [6, 0, 30]],
-    ['frame_uni', [6, 0, 30]],
-    ['frame_zero', [7, 120, 65]]
+    ['stock', [3, 120]],
+    ['touge', [3, 80]],
+    ['calibrate', [3, 120]],
+    ['cyber', [4, 0]],
+    ['cyber_tunnel', [4, 0]],
+    ['aerogp', [4, 0]],
+    ['mecha_00', [4, 0]],
+    ['frame_78', [4, 0]],
+    ['bayshore', [4, 0]],
+    ['mecha', [5, 40]],
+    ['mecha_02', [6, 120]],
+    ['frame_uni', [6, 120]],
+    ['frame_zero', [7, 80]]
 ]);
 const definitions = {
     statusEngineSpeed2: [
@@ -59,6 +66,21 @@ function warmupTable(oil) {
     if (oil === null || oil >= 85) return null;
     if (oil < 50) return 0;
     return oil < 68 ? 1 : 2;
+}
+
+function flashRpm(table) {
+    return KNOB_RPM[Math.min(table, 3)][8];
+}
+
+function knobLoad(outputRpm, table) {
+    const thresholds = KNOB_RPM[Math.min(table, 3)];
+    let step = 0;
+    while (step < thresholds.length && outputRpm >= thresholds[step]) ++step;
+    return LOAD_STEPS[step];
+}
+
+function triangleIat(theme, outputRpm, table) {
+    return outputRpm >= flashRpm(table) ? 180 : SKINS.get(theme)[1];
 }
 
 function tableSpeed(rpm, table) {
@@ -287,7 +309,8 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
                 outputRpm = Math.floor(outputRpm * 4) / 4;
             }
             const table = sweepState === 'active' || warmup === null ? skinTable(theme) : warmup;
-            const [, iat, load] = SKINS.get(theme);
+            const load = knobLoad(outputRpm, table);
+            const iat = triangleIat(theme, outputRpm, table);
             const throttle = Math.max(1, Math.min(99, get('throttle', now, 1)));
             return emit(() => {
                 let speed = outputRpm < 500 ? 2 : tableSpeed(outputRpm, table);

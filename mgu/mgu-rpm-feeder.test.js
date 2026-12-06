@@ -48,7 +48,7 @@ data.receive('statusEngineTemperature', {
 data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 2001, qualifierActualValueAngleAcceleratorPedal: 1
 }, 0);
-assert.strictEqual(data.line(0), 'T 3000.25 50 0 90 0 105 50.025 0\n');
+assert.strictEqual(data.line(0), 'T 3000.25 50 42 90 0 105 50.025 120\n');
 data.receive('statusEngineTemperature', {
     temperatureEngineDrive: 255, temperatureEngineOilDrive: 168
 }, 1);
@@ -56,13 +56,13 @@ data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 4000,
     qualifierActualValueAngleAcceleratorPedal: 'SIGNALWERT_IST_GUELTIG_UND_ABGESICHERT_UND_PLAUSIBILISIERT'
 }, 1);
-assert.strictEqual(data.line(1), 'T 3000.25 51 0 90 0 120 99 0\n');
+assert.strictEqual(data.line(1), 'T 3000.25 51 42 90 0 120 99 120\n');
 data.receive('AngleAcceleratorPedal', {
     actualValueAngleAcceleratorPedal: 4000, qualifierActualValueAngleAcceleratorPedal: 6
 }, 2);
-assert.strictEqual(data.line(2), 'T 3000.25 51 0 90 0 120 1 0\n');
-assert.strictEqual(data.line(6002), 'T 0 2 0 90 0 120 1 0\n');
-assert.strictEqual(data.line(60002), 'T 0 2 0 90 0 90 1 0\n');
+assert.strictEqual(data.line(2), 'T 3000.25 51 42 90 0 120 1 120\n');
+assert.strictEqual(data.line(6002), 'T 0 2 0 90 0 120 1 120\n');
+assert.strictEqual(data.line(60002), 'T 0 2 0 90 0 90 1 120\n');
 assert.deepStrictEqual(samples.filter(message => message.startsWith('SOME/IP first')).map(message => message.split(' | ')[0]), [
     'SOME/IP first rpm=3000.25', 'SOME/IP first speed=100.015625',
     'SOME/IP first coolant=90', 'SOME/IP first oil=105', 'SOME/IP first throttle=50.025'
@@ -405,6 +405,49 @@ function testWarmup() {
     console.log('feeder: three warm-up tables, unscaled RPM, oil expiry and sweep table handoff passed');
 }
 
+function testShiftLights() {
+    const limits = [
+        [900, 1100, 1300, 1500, 2750, 3050, 3300, 3550, 3800],
+        [950, 1200, 1500, 1800, 3700, 4100, 4450, 4800, 5200],
+        [1000, 1350, 1700, 2050, 4400, 4850, 5300, 5750, 6200],
+        [1000, 1400, 1800, 2200, 4900, 5450, 6000, 6500, 7000]
+    ];
+    const loads = [0, 12, 22, 32, 42, 52, 62, 72, 82, 95];
+    const lights = (t, now) => {
+        const fields = t.line(now).trim().split(' ').map(Number);
+        return [fields[3], fields[8]];
+    };
+    const themes = ['stock', 'cyber', 'mecha', 'mecha_02', 'frame_zero'];
+    for (let table = 0; table < 8; ++table) {
+        const t = testTelemetry();
+        t.speed(40, 0);
+        t.setTheme(themes[Math.max(0, table - 3)]);
+        t.oil([49, 50, 68][table] || 85, 0);
+        const baseIat = [120, 120, 120, 120, 0, 40, 120, 80][table];
+        t.rpm(0, 0);
+        assert.deepStrictEqual(lights(t, 0), [0, baseIat]);
+        limits[Math.min(table, 3)].forEach((rpm, index) => {
+            t.rpm(rpm - 0.25, 0);
+            assert.deepStrictEqual(lights(t, 0), [loads[index], baseIat]);
+            t.rpm(rpm, 0);
+            assert.deepStrictEqual(lights(t, 0), [loads[index + 1], index === 8 ? 180 : baseIat]);
+        });
+    }
+
+    const sweep = testTelemetry();
+    sweep.setTheme('mecha');
+    sweep.oil(20, 0);
+    sweep.rpm(0, 0);
+    sweep.rpm(950, 100);
+    for (const [elapsed, load, iat] of [
+        [-1, 12, 40], [0, 12, 40], [450, 42, 40], [899, 82, 40], [900, 95, 180],
+        [1200, 95, 180], [1201, 82, 40], [1700, 42, 40], [2199, 0, 40], [2200, 12, 40]
+    ]) {
+        assert.deepStrictEqual(lights(sweep, 1300 + elapsed), [load, iat], `${elapsed} ms into sweep`);
+    }
+    console.log('feeder: all eight knob relays and triangle shift thresholds, engine off and sweep passed');
+}
+
 function testTableSelection() {
     const speeds = Array.from({ length: 252 }, (_, index) => index + 3);
     let integerPoints = 0;
@@ -571,12 +614,12 @@ async function testThemes() {
         fs.utimesSync(file, mtime, mtime);
     }
 
-    function expect(table, iat, load) {
+    function expect(table, iat) {
         const first = t.line(now);
         const second = t.line(now + 34);
         for (const frame of [first, second]) {
             const fields = frame.trim().split(' ').map(Number);
-            assert.strictEqual(fields[3], load);
+            assert.strictEqual(fields[3], 42);
             assert.strictEqual(fields[8], iat);
         }
         latch(first);
@@ -595,49 +638,49 @@ async function testThemes() {
         close = watchTheme(file, theme => { t.setTheme(theme); start(); }, io);
         await started;
         assert.strictEqual(reads, 1);
-        expect(4, 40, 0);
+        expect(4, 0);
         await runPoll();
         assert.strictEqual(reads, 1);
 
         const themes = [
-            ['cyber', 4, 40, 0], ['cyber_tunnel', 4, 40, 0], ['aerogp', 4, 40, 0],
-            ['mecha_00', 4, 40, 0], ['frame_78', 4, 40, 0], ['bayshore', 4, 40, 0],
-            ['stock', 3, 0, 0], ['touge', 3, 120, 65], ['calibrate', 3, 0, 0],
-            ['mecha', 5, 80, 65], ['mecha_02', 6, 0, 30], ['frame_uni', 6, 0, 30],
-            ['frame_zero', 7, 120, 65]
+            ['cyber', 4, 0], ['cyber_tunnel', 4, 0], ['aerogp', 4, 0],
+            ['mecha_00', 4, 0], ['frame_78', 4, 0], ['bayshore', 4, 0],
+            ['stock', 3, 120], ['touge', 3, 80], ['calibrate', 3, 120],
+            ['mecha', 5, 40], ['mecha_02', 6, 120], ['frame_uni', 6, 120],
+            ['frame_zero', 7, 80]
         ];
-        for (const [theme, table, iat, load] of themes) {
+        for (const [theme, table, iat] of themes) {
             write(JSON.stringify({ theme }));
             await runPoll();
-            expect(table, iat, load);
+            expect(table, iat);
         }
         write('{broken');
         await runPoll();
-        expect(3, 0, 0);
+        expect(3, 120);
         const afterBadJson = reads;
         await runPoll();
         assert.strictEqual(reads, afterBadJson);
         write('{"theme":"__proto__"}');
         await runPoll();
-        expect(3, 0, 0);
+        expect(3, 120);
         write('{"theme":"mecha"}');
         await runPoll();
-        expect(5, 80, 65);
+        expect(5, 40);
         fs.unlinkSync(file);
         await runPoll();
-        expect(3, 0, 0);
+        expect(3, 120);
         write('{"theme":"frame_zero"}');
         await runPoll();
-        expect(7, 120, 65);
+        expect(7, 80);
         denied = true;
         await runPoll();
-        expect(3, 0, 0);
+        expect(3, 120);
         write('{"theme":"frame_uni"}');
         await runPoll();
-        expect(3, 0, 0);
+        expect(3, 120);
         denied = false;
         await runPoll();
-        expect(6, 0, 30);
+        expect(6, 120);
 
         const changes = ['stock'].concat(themes.map(([theme]) => theme),
             ['stock', 'mecha', 'stock', 'frame_zero', 'stock', 'frame_uni']);
@@ -647,7 +690,7 @@ async function testThemes() {
         assert.strictEqual(cancelled, timer);
         write('{"theme":"stock"}');
         await runPoll();
-        expect(6, 0, 30);
+        expect(6, 120);
     } finally {
         global.setInterval = setInterval;
         global.clearInterval = clearInterval;
@@ -853,7 +896,7 @@ async function testSubscriptions() {
         assert.deepStrictEqual(reads.splice(0), getterNames);
         assert.strictEqual(calls.length, received);
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
-        assert.strictEqual(live.line(now), 'T 0 2 0 90 0 90 1 0\n');
+        assert.strictEqual(live.line(now), 'T 0 2 0 90 0 90 1 120\n');
 
         const started = holdNextRead();
         const polling = runPoll();
@@ -864,12 +907,12 @@ async function testSubscriptions() {
         runPoll();
         now = 100;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 3400 });
-        assert.strictEqual(live.line(now), 'T 850 13 0 90 0 90 1 0\n');
-        assert.strictEqual(live.line(1300), 'T 1000 17 0 90 0 90 1 0\n');
-        assert.strictEqual(live.line(2200), 'T 7000 118 0 90 0 90 1 0\n');
+        assert.strictEqual(live.line(now), 'T 850 13 0 90 0 90 1 120\n');
+        assert.strictEqual(live.line(1300), 'T 1000 17 12 90 0 90 1 120\n');
+        assert.strictEqual(live.line(2200), 'T 7000 118 95 90 0 90 1 180\n');
         now = 3500;
         receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 4400 });
-        assert.strictEqual(live.line(now), 'T 1100 19 0 90 0 90 1 0\n');
+        assert.strictEqual(live.line(now), 'T 1100 19 12 90 0 90 1 120\n');
         assert.deepStrictEqual(reads, getterNames.slice(0, 1), 'polls accumulated behind a pending getter');
         finishRead();
         await polling;
@@ -939,7 +982,7 @@ global.clearInterval = timer => {
 process.once('SIGTERM', () => finishGetter({}));
 setTimeout(() => process.exit(2), 5000).unref();
 const serialCheck = setInterval(() => {
-    const frames = fs.readFileSync(device, 'ascii').match(/^T 850 [0-9]+ 0 90 0 90 1 40$/gm) || [];
+    const frames = fs.readFileSync(device, 'ascii').match(/^T 850 [0-9]+ 0 90 0 90 1 0$/gm) || [];
     if (frames.length < 2) return;
     clearInterval(serialCheck);
     console.log('serial sample written');
@@ -992,7 +1035,7 @@ Module.runMain();
         assert.strictEqual(signal, null, output);
         assert.strictEqual(code, 0, output);
         assert(output.includes('SOME/IP getter pending'), output);
-        assert(bytes.includes('T 850 17 0 90 0 90 1 40\n'), bytes);
+        assert(bytes.includes('T 850 17 0 90 0 90 1 0\n'), bytes);
         assert.deepStrictEqual(messages.filter(msg => msg.startsWith('87 Arcade theme:')), ['87 Arcade theme: stock -> cyber']);
         assert.deepStrictEqual(messages.filter(msg => !msg.startsWith('87 Arcade theme:')), [
             'SOME/IP first rpm=850 | rpm=850 oil=null speed=null serial=closed',
@@ -1006,6 +1049,7 @@ Module.runMain();
 }
 
 const deadline = setTimeout(() => { throw new Error('async feeder tests timed out'); }, 6000);
+testShiftLights();
 testThemes().then(testSerial).then(testSubscriptions).then(testShutdown).then(() => clearTimeout(deadline), err => {
     clearTimeout(deadline);
     console.error(err.stack);

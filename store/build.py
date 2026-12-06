@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Syncs 87 Arcade themes with eight SCX shift-light tables, four triangle-light colors, and the knob light rings. Three warm-up stages progressively raise the redline as oil temperature rises.",
-            "zh-CN": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。",
-            "zh-Hans": "联动 87 Arcade 皮肤与 SCX 的 8 张顶灯表、4 色三角灯和旋钮灯环。机油升温时，三档暖机表逐步提高红线转速。",
+            "en": "Pairs with the S58 full-band linear shift-light configuration. The knob rings follow RPM, and both triangles flash red at the active shift point.",
+            "zh-CN": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。",
+            "zh-Hans": "配合 S58 全转速线性换挡灯配置。旋钮灯环随转速逐级点亮，达到当前换挡转速时，两个三角灯闪红。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",
