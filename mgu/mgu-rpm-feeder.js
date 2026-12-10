@@ -1,11 +1,10 @@
 'use strict';
 
 const fs = require('fs');
-const interfaces = require('./someip-interfaces.json');
+const ipc = require('./telemetry-ipc');
 
 const SAMPLE_MS = 34;
 const RECONNECT_MS = 2000;
-const GETTER_POLL_MS = 2000;
 const TELEMETRY_MAX_AGE_MS = 6000;
 const TEMPERATURE_MAX_AGE_MS = 60000;
 const SWEEP_MS = 2200;
@@ -106,7 +105,7 @@ function diagnosticLog(log, logPath) {
 
 function telemetry(log = console.log, serialReady = () => false, logPath) {
     if (logPath) log = diagnosticLog(log, logPath);
-    const values = {};
+    let values = {};
     const firstSamples = new Set(['rpm', 'speed', 'coolant', 'oil', 'throttle']);
     let offSince = null;
     let armed = false;
@@ -141,7 +140,7 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
         }
     }
 
-    function observeRpm(rpm, now, first) {
+    function observeRpm(rpm, now, first, restoring) {
         if (rpm <= 300) {
             if (offSince === null) offSince = now;
             if (pendingBootSweep && get('rpm', now, null) !== null) {
@@ -159,6 +158,8 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
         if (rpm >= 450 && armed) {
             armed = false;
             pendingBootSweep = false;
+            // A reconnect establishes the current engine state without replaying an ignition.
+            if (restoring && !first) return;
             if (now - lastSweep < SWEEP_COOLDOWN_MS) diagnostic('start sweep: skipped (cooldown)', now);
             else pendingSweep = { ignitionAt: now, delayAt: null };
         }
@@ -204,7 +205,8 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
     }
 
     return {
-        receive(name, payload, now) {
+        resetSamples() { values = {}; },
+        receive(name, payload, now, restoring) {
             for (const [key, member, divisor, offset, invalid, min, max] of definitions[name]) {
                 const raw = payload && payload[member];
                 const qualifier = payload && payload.qualifierActualValueAngleAcceleratorPedal;
@@ -214,14 +216,14 @@ function telemetry(log = console.log, serialReady = () => false, logPath) {
                 if (qualified && Number.isFinite(raw) && raw >= 0 && raw < invalid && value >= min && value <= max) {
                     values[key] = { value, now };
                     const first = firstSamples.delete(key);
-                    if (first) diagnostic(`SOME/IP first ${key}=${value}`, now);
-                    if (key === 'rpm') observeRpm(value, now, first);
+                    if (first) diagnostic(`telemetry first ${key}=${value}`, now);
+                    if (key === 'rpm') observeRpm(value, now, first, restoring);
                 } else {
                     delete values[key];
-                    if (key === 'rpm' && !firstSamples.has('rpm')) observeRpm(0, now, false);
+                    if (!restoring && key === 'rpm' && !firstSamples.has('rpm')) observeRpm(0, now, false);
                 }
             }
-            updateSweep(now, get('rpm', now, null));
+            if (!restoring) updateSweep(now, get('rpm', now, null));
         },
         line(now, emit = frame => frame()) {
             if (firstSamples.has('rpm')) return emit(() => null);
@@ -336,78 +338,30 @@ function serial(device, clock, io = fs, log = console.log) {
     return { send, close, ready: () => fd !== null && !closeWhenIdle };
 }
 
-let nativeChain = Promise.resolve();
-function nativeTick(fn) {
-    const run = () => new Promise((resolve, reject) => setImmediate(() => {
-        try { Promise.resolve(fn()).then(resolve, reject); }
-        catch (err) { reject(err); }
-    }));
-    const next = nativeChain.then(run, run);
-    nativeChain = next.catch(() => {});
-    return next;
-}
-
-async function subscribe(binding, receive, log = console.log) {
-    const proxies = [];
-    const poll = [];
-    let running = false;
-    let polling = false;
-    let timer;
-
-    async function refresh(getters) {
-        if (!running || polling) return;
-        polling = true;
-        for (const pull of getters) {
-            if (!running) break;
-            await pull();
-        }
-        polling = false;
+function connectTelemetry(data) {
+    // Resolve the service account from the OEM passwd file only for the installed endpoint.
+    let ownerUid;
+    if (ipc.socketPath() === ipc.DEFAULT_SOCKET) {
+        const entry = /^hmi_5000:[^:]*:(\d+):/m.exec(fs.readFileSync('/etc/passwd', 'utf8'));
+        if (!entry) throw Error('missing hmi_5000 account');
+        ownerUid = Number(entry[1]);
     }
-
-    for (const config of interfaces) {
-        const proxy = await nativeTick(() => binding.buildProxy(config, '1'));
-        await nativeTick(() => proxy.init());
-        const getters = [];
-        for (const name of Object.keys(config.fields)) {
-            await nativeTick(() => proxy.subscribe({ name, onReceive: payload => receive(name, payload) }));
-            log(`SOME/IP subscribed ${config.name}.${name}`);
-            if (config.fields[name].getter) {
-                const pull = () => nativeTick(() => {
-                    if (running) return proxy.getValue(name, 3000);
-                }).then(payload => {
-                    if (running) receive(name, payload);
-                }).catch(() => {});
-                getters.push(pull);
-                poll.push(pull);
-            }
-        }
-        if (getters.length) {
-            try {
-                await nativeTick(() => proxy.subscribeToAvailability(available => {
-                    if (available) return refresh(getters);
-                }));
-            } catch (_) {
-                // Polling also works with bindings that cannot report provider availability.
-            }
-        }
-        proxies.push(proxy);
+    function receive(sample, restoring) {
+        if (!Object.prototype.hasOwnProperty.call(definitions, sample.field)) return;
+        const ttl = sample.field === 'statusEngineTemperature' ? TEMPERATURE_MAX_AGE_MS : TELEMETRY_MAX_AGE_MS;
+        if (ipc.nowUs() - sample.tUs <= ttl * 1000)
+            data.receive(sample.field, sample.value, sample.tUs / 1000, restoring);
     }
-    return {
-        start() {
-            running = true;
-            timer = setInterval(() => refresh(poll), GETTER_POLL_MS);
-            return refresh(poll);
-        },
-        close() {
-            running = false;
-            clearInterval(timer);
-            return Promise.all(proxies.map(proxy => nativeTick(() => proxy.shutdown())));
-        }
-    };
+    return ipc.connect({message(msg) {
+        if (msg.type === 'snapshot' && msg.v === 1) {
+            data.resetSamples();
+            for (const sample of msg.fields) receive(sample, true);
+        } else if (msg.type === 'field') receive(msg, false);
+    }}, ownerUid);
 }
 
 async function main() {
-    const clock = () => process.uptime() * 1000;
+    const clock = () => ipc.nowUs() / 1000;
     const device = process.env.RPM_BRIDGE_DEV || '/dev/ttyACM0';
     const log = diagnosticLog(console.log, process.env.RPM_BRIDGE_LOG || '/var/opt/id8-widgets/state/rpm-bridge.jsonl');
     const port = serial(device, clock, fs, log);
@@ -416,15 +370,14 @@ async function main() {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);
     });
-    const subscriptions = await subscribe(require('/usr/lib/someip.node'), (name, payload) =>
-        data.receive(name, payload, clock()));
+    const client = connectTelemetry(data);
     const timer = setInterval(() => data.line(clock(), port.send), SAMPLE_MS);
-    subscriptions.start();
     log(`mgu-rpm-feeder ready, waiting for ${device}`);
 
     await stop;
     clearInterval(timer);
-    await Promise.all([port.close(), subscriptions.close()]);
+    client.close();
+    await port.close();
     process.stdout.write('mgu-rpm-feeder stopped\n', () => process.exit(0));
 }
 
@@ -435,4 +388,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { telemetry, serial, subscribe, tableSpeed };
+module.exports = { telemetry, serial, connectTelemetry, tableSpeed };

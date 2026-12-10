@@ -4,12 +4,13 @@
     {
       "id": "mgu-rpm-bridge",
       "kind": "tool",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "mguHmi": [
         "ID8"
       ],
       "requires": {
-        "mgu-deploy": "0.8.37"
+        "mgu-deploy": "0.8.37",
+        "arcade-dashboard": "0.2.16"
       },
       "uninstallable": true,
       "title": "MGU RPM Bridge",
@@ -29,16 +30,16 @@
         }
       },
       "releaseNotes": {
-        "en": "Pairs with the #87 GT4 Black & Gold SCX configuration. Six oil-temperature stages set the shift point. The knob rings follow RPM, and the triangles warn in red before flashing at the shift point.",
-        "zh-CN": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
-        "zh-Hans": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。"
+        "en": "Reads vehicle telemetry from arcade-dashboard 0.2.16 over a local socket.",
+        "zh-CN": "通过本地套接字读取 arcade-dashboard 0.2.16 的车辆遥测。",
+        "zh-Hans": "通过本地套接字读取 arcade-dashboard 0.2.16 的车辆遥测。"
       },
       "artifact": {
-        "name": "mgu-rpm-bridge@0.2.2.tgz",
-        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.2/mgu-rpm-bridge-0.2.2.tgz",
-        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.2.2/mgu-rpm-bridge-0.2.2.tgz",
-        "size": 6607,
-        "sha256": "cd298f7e0613438c70b89edefc160ddf03d5ffd284671e180952d61081452fff"
+        "name": "mgu-rpm-bridge@0.3.0.tgz",
+        "url": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.3.0/mgu-rpm-bridge-0.3.0.tgz",
+        "downloadUrl": "https://github.com/Hcaepllams/mgu-rpm-bridge/releases/download/v0.3.0/mgu-rpm-bridge-0.3.0.tgz",
+        "size": 7234,
+        "sha256": "3c66eb09d75bfc7ff8c3dadf53923865adf6b0242f6621240db7d1ca7d0c86a1"
       },
       "icon": "rpm-bridge.png",
       "iconSize": 1578,

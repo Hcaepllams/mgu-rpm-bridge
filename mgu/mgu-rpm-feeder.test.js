@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { telemetry, serial, subscribe, tableSpeed } = require('./mgu-rpm-feeder');
+const { telemetry, serial, connectTelemetry, tableSpeed } = require('./mgu-rpm-feeder');
 
 const ratios = [1700, 1080, 760, 590, 480, 400, 335, 300];
 const tolerances = [20, 15, 10, 6, 5, 4, 3, 3];
@@ -63,11 +63,11 @@ data.receive('AngleAcceleratorPedal', {
 assert.strictEqual(data.line(2), 'T 3000.25 75 42 90 0 120 1 0\n');
 assert.strictEqual(data.line(6002), 'T 0 2 0 90 0 120 1 0\n');
 assert.strictEqual(data.line(60002), 'T 0 2 0 90 0 90 1 0\n');
-assert.deepStrictEqual(samples.filter(message => message.startsWith('SOME/IP first')).map(message => message.split(' | ')[0]), [
-    'SOME/IP first rpm=3000.25', 'SOME/IP first speed=100.015625',
-    'SOME/IP first coolant=90', 'SOME/IP first oil=105', 'SOME/IP first throttle=50.025'
+assert.deepStrictEqual(samples.filter(message => message.startsWith('telemetry first')).map(message => message.split(' | ')[0]), [
+    'telemetry first rpm=3000.25', 'telemetry first speed=100.015625',
+    'telemetry first coolant=90', 'telemetry first oil=105', 'telemetry first throttle=50.025'
 ]);
-assert.strictEqual(samples[0], 'SOME/IP first rpm=3000.25 | rpm=3000.25 oil=null speed=null serial=closed');
+assert.strictEqual(samples[0], 'telemetry first rpm=3000.25 | rpm=3000.25 oil=null speed=null serial=closed');
 assert.strictEqual(samples[2], 'start sweep: skipped (vehicle moving) | rpm=3000.25 oil=null speed=100.015625 serial=closed');
 console.log('feeder: exact SOME/IP scaling, qualifier, unavailable and stale samples passed');
 
@@ -558,7 +558,7 @@ function testDiagnostics() {
         assert(fs.statSync(file).size < 32 * 1024);
         assert(records.every(record => Number.isFinite(Date.parse(record.time))));
         assert.deepStrictEqual(records.map(record => record.message.split(' | ')[0]), [
-            'SOME/IP first rpm=0', 'engine off: sweep armed', 'start sweep: delayed 1200 ms (ignition)',
+            'telemetry first rpm=0', 'engine off: sweep armed', 'start sweep: delayed 1200 ms (ignition)',
             'start sweep: started', 'start sweep: completed'
         ]);
 
@@ -660,259 +660,82 @@ async function testSerial() {
     console.log('feeder: serial bytes, timing, reconnect and pending write drain passed');
 }
 
-async function testSubscriptions() {
-    const calls = [];
-    const reads = [];
-    const events = [];
-    const availability = {};
-    const receivers = {};
-    const shutdown = [];
-    const getterIds = { statusEngineSpeed2: 25, statusEngineTemperature: 27, statusCarSpeed2: 8 };
-    const getterNames = Object.keys(getterIds);
-    const flush = () => new Promise(setImmediate);
-    const readSetupCounts = [];
-    let setupCount = 0;
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let fail = false;
-    let readStarted;
-    let finishRead;
-    let now = 0;
-    const live = telemetry(() => {}, () => true);
-
-    function holdNextRead() {
-        return new Promise(resolve => { readStarted = resolve; });
-    }
-
-    function native(fn) {
-        return async (...args) => {
-            maxInFlight = Math.max(maxInFlight, ++inFlight);
-            try {
-                await flush();
-                return await fn(...args);
-            } finally {
-                --inFlight;
-            }
-        };
-    }
-
-    const binding = {
-        buildProxy: native((config, instance) => {
-            assert.strictEqual(instance, '1');
-            ++setupCount;
-            return {
-                init: native(() => { ++setupCount; }),
-                subscribe: native(({ name, onReceive }) => {
-                    const field = config.fields[name];
-                    assert.strictEqual(field.getter && field.getter.id, getterIds[name]);
-                    assert(field.event.groups.length);
-                    receivers[name] = onReceive;
-                    onReceive(field.event.id);
-                    ++setupCount;
-                }),
-                getValue: native((name, timeout) => {
-                    assert.strictEqual(timeout, 3000);
-                    readSetupCounts.push(setupCount);
-                    reads.push(name);
-                    if (readStarted) {
-                        return new Promise((resolve, reject) => {
-                            finishRead = () => reject(new Error('provider timed out'));
-                            readStarted();
-                            readStarted = null;
-                        });
-                    }
-                    if (fail) throw new Error('provider lost');
-                    return config.fields[name].getter.id;
-                }),
-                subscribeToAvailability: native(callback => {
-                    ++setupCount;
-                    if (config.name === 'Vehicle2') throw new Error('availability unsupported');
-                    availability[config.name] = callback;
-                    callback(true);
-                }),
-                shutdown: native(() => { shutdown.push(config.name); })
-            };
-        })
-    };
-    const setInterval = global.setInterval;
-    const clearInterval = global.clearInterval;
-    const timer = {};
-    let runPoll;
-    let cancelled;
-    global.setInterval = (fn, delay) => {
-        assert.strictEqual(delay, 2000);
-        runPoll = fn;
-        return timer;
-    };
-    global.clearInterval = id => { cancelled = id; };
-    try {
-        const subscriptions = await subscribe(binding, (name, payload) => {
-            if (typeof payload === 'number') calls.push([name, payload]);
-            else live.receive(name, payload, now);
-        }, event => events.push(event));
-        assert.strictEqual(maxInFlight, 1, 'overlapping native calls during setup');
-        assert.deepStrictEqual(reads, [], 'getValue before startup completed');
-        await subscriptions.start();
-        assert.deepStrictEqual(reads, getterNames);
-        assert.deepStrictEqual(calls.filter(([, id]) => id < 32768), getterNames.map(name => [name, getterIds[name]]));
-        assert.strictEqual(availability.AcceleratorPedal, undefined);
-        availability.CDS(false);
-        await flush();
-        assert.deepStrictEqual(reads, getterNames);
-        await Promise.all([availability.CDS(true), availability.CDS(true)]);
-        assert.deepStrictEqual(reads.splice(0), getterNames.concat(getterNames.slice(0, 2)));
-
-        await runPoll();
-        assert.deepStrictEqual(reads.splice(0), getterNames);
-        const received = calls.length;
-        fail = true;
-        await runPoll();
-        assert.deepStrictEqual(reads.splice(0), getterNames);
-        assert.strictEqual(calls.length, received);
-        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 0 });
-        assert.strictEqual(live.line(now), 'T 0 2 0 90 0 90 1 0\n');
-
-        const started = holdNextRead();
-        const polling = runPoll();
-        await started;
-        assert.deepStrictEqual(reads, getterNames.slice(0, 1));
-        runPoll();
-        availability.CDS(true);
-        runPoll();
-        now = 100;
-        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 3400 });
-        assert.strictEqual(live.line(now), 'T 850 20 0 90 0 90 1 0\n');
-        assert.strictEqual(live.line(1300), 'T 1000 25 12 90 0 90 1 0\n');
-        assert.strictEqual(live.line(2200), 'T 7000 174 95 90 0 90 1 180\n');
-        now = 3500;
-        receivers.statusEngineSpeed2({ actualValueRPMEngineCrankshaft: 4400 });
-        assert.strictEqual(live.line(now), 'T 1100 27 12 90 0 90 1 0\n');
-        assert.deepStrictEqual(reads, getterNames.slice(0, 1), 'polls accumulated behind a pending getter');
-        finishRead();
-        await polling;
-        assert.deepStrictEqual(reads.splice(0), getterNames);
-
-        const lastReadStarted = holdNextRead();
-        const lastPoll = runPoll();
-        await lastReadStarted;
-        const closing = subscriptions.close();
-        await flush();
-        assert.deepStrictEqual(shutdown, []);
-        finishRead();
-        await Promise.all([lastPoll, closing]);
-        assert.strictEqual(cancelled, timer);
-        assert.deepStrictEqual(shutdown, ['CDS', 'Vehicle2', 'AcceleratorPedal']);
-        availability.CDS(true);
-        await flush();
-        assert.deepStrictEqual(reads, getterNames.slice(0, 1));
-        assert.strictEqual(setupCount, 12);
-        assert(readSetupCounts.every(count => count === setupCount), 'getValue before all setup calls finished');
-        assert.strictEqual(inFlight, 0);
-        assert.strictEqual(maxInFlight, 1);
-    } finally {
-        global.setInterval = setInterval;
-        global.clearInterval = clearInterval;
-    }
-    assert.deepStrictEqual(calls.filter(([, id]) => id >= 32768), [
-        ['statusEngineSpeed2', 32793], ['statusEngineTemperature', 32795],
-        ['statusCarSpeed2', 32776], ['AngleAcceleratorPedal', 32769]
-    ]);
-    assert.deepStrictEqual(events, [
-        'SOME/IP subscribed CDS.statusEngineSpeed2', 'SOME/IP subscribed CDS.statusEngineTemperature',
-        'SOME/IP subscribed Vehicle2.statusCarSpeed2', 'SOME/IP subscribed AcceleratorPedal.AngleAcceleratorPedal'
-    ]);
-    console.log(`feeder: maxInFlight === ${maxInFlight}, all subscriptions precede getters, pending/rejected getters preserve live RPM and sweep`);
+function testRestoredIgnition() {
+    const messages = [];
+    const data = telemetry(m => messages.push(m), () => true);
+    const field = 'statusEngineSpeed2', running = {actualValueRPMEngineCrankshaft: 3600};
+    data.receive(field, running, 1);
+    data.receive('statusCarSpeed2', {speedVehicleCentreOfGravity: 640}, 1);
+    data.line(6100);
+    data.line(9500);
+    data.resetSamples();
+    data.receive(field, running, 9900, true);
+    data.receive(field, running, 10000);
+    assert(data.line(12000).startsWith('T 900 '));
+    assert(!messages.some(m => m.includes('delayed') || m.includes('start sweep: started')),
+        'returning to the same running engine after expiry cannot start another sweep');
 }
 
-function testShutdown() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-bridge-test-'));
-    const device = path.join(dir, 'serial');
-    const logPath = path.join(dir, 'events.jsonl');
+async function testSocket() {
+    const ipc = require('./telemetry-ipc');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpm-'));
+    const device = path.join(dir, 'serial'), log = path.join(dir, 'events');
+    const file = process.env.ID8_TELEMETRY_SOCKET = path.join(dir, 'v.sock');
     fs.writeFileSync(device, '');
-    const entry = require.resolve('./mgu-rpm-feeder');
-    const bootstrap = `
-const Module = require('module');
-const assert = require('assert');
-const fs = require('fs');
-const load = Module._load;
-const device = process.argv[2];
-let finishGetter;
-let serialTimerReady = false;
-const hostSetInterval = global.setInterval;
-global.setInterval = (fn, ms) => {
-    const timer = hostSetInterval(fn, ms);
-    if (ms === 34) serialTimerReady = true;
-    return timer;
-};
-process.once('SIGTERM', () => finishGetter({}));
-setTimeout(() => process.exit(2), 5000).unref();
-const serialCheck = setInterval(() => {
-    const frames = fs.readFileSync(device, 'ascii').match(/^T 850 [0-9]+ 0 90 0 90 1 0$/gm) || [];
-    if (frames.length < 2) return;
-    clearInterval(serialCheck);
-    console.log('serial sample written');
-}, 10);
-Module._load = function (id) {
-    if (id !== '/usr/lib/someip.node') return load.apply(this, arguments);
-    return { buildProxy: config => ({
-        init() {},
-        subscribe({ name, onReceive }) {
-            if (name === 'statusEngineSpeed2') onReceive({ actualValueRPMEngineCrankshaft: 3400 });
-        },
-        getValue() {
-            assert(serialTimerReady, 'serial interval must be ready before getValue');
-            console.log('SOME/IP getter pending');
-            return new Promise(resolve => { finishGetter = resolve; });
-        },
-        subscribeToAvailability() {},
-        shutdown() { console.log('SOME/IP shutdown ' + config.name); }
-    }) };
-};
-process.env.RPM_BRIDGE_DEV = device;
-Module.runMain();
-`;
-    return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['-e', bootstrap, entry, device], {
-            env: Object.assign({}, process.env, { RPM_BRIDGE_LOG: logPath }),
-            stdio: ['ignore', 'pipe', 'inherit']
-        });
-        let output = '';
-        let signalled = false;
-        child.stdout.setEncoding('utf8');
-        child.stdout.on('data', chunk => {
-            output += chunk;
-            if (!signalled && output.includes('serial sample written')) {
-                signalled = true;
-                child.kill('SIGTERM');
-            }
-        });
-        child.on('error', reject);
-        child.on('close', (code, signal) => {
-            const bytes = fs.readFileSync(device, 'ascii');
-            const messages = fs.existsSync(logPath) ? readLog(logPath).map(record => record.message) : [];
-            if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
-            fs.unlinkSync(device);
-            fs.rmdirSync(dir);
-            resolve({ code, signal, output, bytes, messages });
-        });
-    }).then(({ code, signal, output, bytes, messages }) => {
-        assert.strictEqual(signal, null, output);
-        assert.strictEqual(code, 0, output);
-        assert(output.includes('SOME/IP getter pending'), output);
-        assert(bytes.includes('T 850 20 0 90 0 90 1 0\n'), bytes);
-        assert.deepStrictEqual(messages, [
-            'SOME/IP first rpm=850 | rpm=850 oil=null speed=null serial=closed',
-            `mgu-rpm-feeder ready, waiting for ${device}`, `serial opened ${device}`
-        ]);
-        assert.strictEqual(output.match(/^SOME\/IP shutdown /gm).length, 3, output);
-        assert(output.endsWith('mgu-rpm-feeder stopped\n'), output);
-        console.log('feeder: serial wrote live RPM with a pending initial getter, then SIGTERM shut down all three proxies');
+    const now = ipc.nowUs();
+    const field = (name, value, age) => ({type: 'field', field: name, value, tUs: now - age * 1000});
+    const rpm = field('statusEngineSpeed2', {actualValueRPMEngineCrankshaft: 3400}, 0);
+    const temp = field('statusEngineTemperature', {temperatureEngineDrive: 140, temperatureEngineOilDrive: 144}, 30000);
+    let opened;
+    const snapshot = {type: 'snapshot', v: 1, fields: [Object.assign({}, rpm, {tUs: now - 7000000}), temp]};
+    const server = await ipc.listen(file, {
+        open(send) { send(snapshot); if (opened) opened(); },
+        message() { assert.fail('feeder sent a control'); }, close() {}
     });
+    const data = telemetry(() => {});
+    const local = connectTelemetry(data);
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const time = () => ipc.nowUs() / 1000;
+    async function until(check) {
+        const end = time() + 3000;
+        while (!check()) { assert(time() < end, 'timed out waiting for feeder'); await delay(10); }
+    }
+    const seen = new Promise(resolve => { opened = resolve; });
+    await seen;
+    await delay(10);
+    assert.strictEqual(data.line(time()), null, 'expired snapshot RPM cannot start the feeder');
+    server.broadcast(rpm);
+    await until(() => data.line(time()) !== null);
+    assert(/ 92 0 96 1 0\n$/.test(data.line(time())), '30 second old temperatures survive the reconnect');
+    assert(/ 90 0 90 1 0\n$/.test(data.line(time() + 31000)), 'original temperature TTL is preserved');
+    local.close();
+
+    snapshot.fields = [rpm];
+    const child = spawn(process.execPath, [require.resolve('./mgu-rpm-feeder')], {
+        env: Object.assign({}, process.env, {RPM_BRIDGE_DEV: device, RPM_BRIDGE_LOG: log}),
+        stdio: ['ignore', 'pipe', 'inherit']
+    });
+    const done = new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('exit', (code, signal) => resolve({code, signal}));
+    });
+    try {
+        await until(() => (fs.readFileSync(device, 'ascii').match(/^T 850 .*$/gm) || []).length >= 2);
+        child.kill('SIGTERM');
+        assert.deepStrictEqual(await done, {code: 0, signal: null});
+        assert(readLog(log).some(r => r.message.includes('telemetry first rpm=850')));
+    } finally {
+        if (child.exitCode === null && !child.killed) child.kill();
+        await server.close();
+        fs.unlinkSync(log); fs.unlinkSync(device); fs.rmdirSync(dir);
+    }
+    console.log('feeder: read-only socket, original RPM/temperature TTL, serial output and SIGTERM');
 }
 
 const deadline = setTimeout(() => { throw new Error('async feeder tests timed out'); }, 6000);
 testShiftLights();
-testSerial().then(testSubscriptions).then(testShutdown).then(() => clearTimeout(deadline), err => {
+testRestoredIgnition();
+testSerial().then(testSocket).then(() => clearTimeout(deadline), err => {
     clearTimeout(deadline);
     console.error(err.stack);
     process.exitCode = 1;

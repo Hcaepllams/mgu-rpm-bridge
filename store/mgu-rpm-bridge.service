@@ -1,8 +1,8 @@
 [Unit]
 Description=MGU RPM bridge
 RequiresMountsFor=/var/opt
-Wants=vsomeipd.service
-After=vsomeipd.service
+Wants=arcade-dashboard.service
+After=arcade-dashboard.service
 
 [Service]
 User=root

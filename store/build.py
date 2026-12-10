@@ -65,9 +65,9 @@ def build(out):
             "zh-Hans": zh,
         },
         releaseNotes={
-            "en": "Pairs with the #87 GT4 Black & Gold SCX configuration. Six oil-temperature stages set the shift point. The knob rings follow RPM, and the triangles warn in red before flashing at the shift point.",
-            "zh-CN": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
-            "zh-Hans": "搭配 #87 GT4 黑金 SCX 配置。换挡提示转速随油温分六档，旋钮灯环随转速逐级点亮，三角灯先亮红预警，到换挡点时闪红。",
+            "en": "Reads vehicle telemetry from arcade-dashboard 0.2.16 over a local socket.",
+            "zh-CN": "通过本地套接字读取 arcade-dashboard 0.2.16 的车辆遥测。",
+            "zh-Hans": "通过本地套接字读取 arcade-dashboard 0.2.16 的车辆遥测。",
         },
         artifact={
             "name": f"{component_id}@{version}.tgz",
